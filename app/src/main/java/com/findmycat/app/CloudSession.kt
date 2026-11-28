@@ -5,8 +5,11 @@ import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -40,6 +43,9 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
     private var accountId: Long? = null
     private val cookies = mutableListOf<Cookie>()
     @Volatile var state: SessionState = SessionState.Setup()
+        private set
+    /** True only after the latest mutation returned HTTP 2xx, even if its reload failed. */
+    @Volatile var mutationAccepted: Boolean = false
         private set
     private val liveLock = Any()
     private var generation = 0L
@@ -126,6 +132,73 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
             origin == null -> update(SessionState.Setup())
             accountId == null -> update(loginState())
             else -> authenticateAndLoad()
+        }
+    }
+
+    /** Opaque origin/account key. Saved but unvalidated sessions cannot scope local associations. */
+    fun accountScope(): String? {
+        val home = state as? SessionState.Home ?: return null
+        val currentOrigin = origin ?: return null
+        if (home.accountId <= 0 || home.accountId != accountId ||
+            client.cookieJar.loadForRequest(currentOrigin.resolve("/api/devices")!!).isEmpty()) return null
+        return "$currentOrigin#account=${home.accountId}"
+    }
+
+    /** Validate required text without changing backend string identities or user-entered spacing. */
+    fun saveDevice(id: Long?, name: String, uniqueId: String, emoji: String): SessionState {
+        mutationAccepted = false
+        val validation = when {
+            id != null && id <= 0 -> "Choose a valid device."
+            name.isBlank() || uniqueId.isBlank() -> "Enter a device name and backend unique ID."
+            emoji.isBlank() || emoji.codePointCount(0, emoji.length) > 32 ||
+                emoji.codePoints().anyMatch { Character.isISOControl(it) || it in 0xD800..0xDFFF } ->
+                "Enter a short emoji without control characters."
+            else -> null
+        }
+        val body = if (validation == null) JSONObject().apply {
+            put("name", name)
+            put("uniqueId", uniqueId)
+            put("attributes", JSONObject().put("emoji", emoji))
+            if (id != null) put("id", id)
+        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType()) else null
+        return mutateDevice(if (id == null) "/api/devices" else "/api/devices/$id",
+            if (id == null) "POST" else "PUT", body, validation, "Device saved.")
+    }
+
+    /** The caller confirms removal before submitting this blocking operation. */
+    fun removeDevice(id: Long): SessionState {
+        mutationAccepted = false
+        return mutateDevice("/api/devices/$id", "DELETE", null,
+            if (id <= 0) "Choose a valid device." else null, "Device removed.")
+    }
+
+    private fun mutateDevice(path: String, method: String, body: RequestBody?, validation: String?,
+                             completed: String): SessionState {
+        stopLive()
+        if (origin == null) return update(SessionState.Setup())
+        val home = state as? SessionState.Home
+            ?: return update(loginState("Sign in to manage devices."))
+        if (accountScope() == null) return failed(SessionExpired("Your session expired. Sign in again."))
+        if (validation != null) return update(home.copy(message = validation))
+        try {
+            // A 2xx response confirms the mutation. Its optional body is not a device list.
+            request(path, body, method = method, readBody = false)
+            mutationAccepted = true
+        } catch (error: Exception) {
+            val next = failed(error)
+            return if (next is SessionState.Home) update(next.copy(
+                message = "Could not confirm the device change. Refresh before retrying.")) else next
+        }
+        return try {
+            if (accountScope() == null) throw SessionExpired("Your session expired. Sign in again.")
+            bootstrap()
+        } catch (error: Exception) {
+            val next = failed(error)
+            update(when (next) {
+                is SessionState.Home -> next.copy(message = "$completed Cloud reload failed. Known data may be stale. Refresh to reload.")
+                is SessionState.Login -> next.copy(message = "$completed ${next.message} Sign in to reload devices.")
+                is SessionState.Setup -> next.copy(message = "$completed ${next.message}")
+            })
         }
     }
 
@@ -257,11 +330,10 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
         }
     }
 
-    private fun request(path: String, body: FormBody? = null, token: Long? = null): String {
+    private fun request(path: String, body: RequestBody? = null, token: Long? = null,
+                        method: String = if (body == null) "GET" else "POST", readBody: Boolean = true): String {
         val url = origin!!.resolve(path)!!
-        val request = Request.Builder().url(url).header("Accept", "application/json").apply {
-            if (body != null) post(body)
-        }.build()
+        val request = Request.Builder().url(url).header("Accept", "application/json").method(method, body).build()
         val call = client.newCall(request)
         if (token != null) synchronized(liveLock) {
             if (token != generation) throw IOException("Obsolete request")
@@ -269,9 +341,11 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
         }
         return try { call.execute().use { response ->
             if (response.code == 401 || response.code == 403) throw SessionExpired(
-                if (body != null) "Sign-in failed. Check your email and password." else "Your session expired. Sign in again.")
+                if (path == "/api/session" && method == "POST") "Sign-in failed. Check your email and password."
+                else "Your session expired. Sign in again.")
             if (response.code in 300..399) throw SessionFailure("The service redirected this request. Check the cloud endpoint.")
             if (!response.isSuccessful) throw SessionFailure("The service is unavailable (HTTP ${response.code}). Retry later.")
+            if (!readBody) return@use ""
             val source = response.body?.source() ?: throw JSONException("empty")
             if (source.request(2_000_001)) throw JSONException("oversize")
             source.readUtf8()
