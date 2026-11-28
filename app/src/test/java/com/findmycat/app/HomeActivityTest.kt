@@ -38,7 +38,9 @@ class HomeTestApp : SessionTestApp() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = HomeTestApp::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class HomeActivityTest {
+    @get:org.junit.Rule val runtimeFailures = RuntimeThreadFailures()
     @Test(timeout = 60000)
     @Config(sdk = [26, 28])
     fun optionalDataUsesFiveBatteryLevelsSafeEmojiTimesAndInitialBounds() {

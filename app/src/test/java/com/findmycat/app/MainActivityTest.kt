@@ -21,7 +21,10 @@ import javax.crypto.KeyGenerator
 
 open class SessionTestApp : FindMyCatApp() {
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) { key }, allowLoopback = true)
+    var storageAvailable = true
+    override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) {
+        check(storageAvailable) { "Test keystore unavailable" }; key
+    }, allowLoopback = true)
     var tileOrigin = "http://127.0.0.1:9"
     override fun createTileSource(): org.mapsforge.map.layer.download.tilesource.TileSource {
         val production = super.createTileSource()
@@ -36,7 +39,9 @@ open class SessionTestApp : FindMyCatApp() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = SessionTestApp::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class MainActivityTest {
+    @get:org.junit.Rule val runtimeFailures = RuntimeThreadFailures()
     private fun await(activity: MainActivity, expected: String) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (System.nanoTime() < end) {

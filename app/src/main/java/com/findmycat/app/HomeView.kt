@@ -62,7 +62,8 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     private val locationStatus = label("")
     private val toggle = Button(activity).apply { id = R.id.drawer_toggle }
     private val rows = LinearLayout(activity).apply { id = R.id.device_rows; orientation = VERTICAL }
-    private val drawer = ScrollView(activity).apply { addView(rows) }
+    private val details = LinearLayout(activity).apply { orientation = VERTICAL }
+    private val drawer = ScrollView(activity).apply { addView(details) }
     private var expanded = saved?.getBoolean("drawer", true) ?: true
     private var selected = saved?.getLong("selected", -1L) ?: -1L
     private var fitted = saved?.getBoolean("fitted", false) ?: false
@@ -109,16 +110,11 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
                 dp(8) + insets.systemWindowInsetRight, dp(8) + insets.systemWindowInsetBottom)
             insets
         }
-        addView(label("Home").apply { textSize = 24f })
-        addView(connection.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
+        // Both regions share actual inset content space. Long text scrolls without shrinking the map.
+        addView(map, LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
         addView(LinearLayout(activity).apply {
-            addView(control(R.id.refresh, "Refresh", refresh), LayoutParams(0, dp(48), 1f))
-            addView(control(R.id.change_endpoint, "Change endpoint", configure), LayoutParams(0, dp(48), 1f))
-            addView(control(R.id.user_location, "My location") { requestLocation() }, LayoutParams(0, dp(48), 1f))
-        })
-        addView(locationStatus)
-        addView(map, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(LinearLayout(activity).apply {
+            isBaselineAligned = false
+            gravity = android.view.Gravity.CENTER_VERTICAL
             addView(label("© OpenStreetMap contributors").apply {
                 textSize = 12f
                 text = android.text.SpannableString(text).apply {
@@ -127,10 +123,17 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
                 }
                 movementMethod = LinkMovementMethod.getInstance()
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(control(R.id.map_notices, "Notices") { showNotices() }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+            addView(control(R.id.map_notices, "Notices") { showNotices() }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         })
-        addView(toggle.apply { setOnClickListener { expanded = !expanded; sizeDrawer() } }, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-        addView(drawer, LayoutParams(LayoutParams.MATCH_PARENT, dp(160)))
+        addView(drawer, LayoutParams(LayoutParams.MATCH_PARENT, 0, 2f))
+        details.addView(label("Home").apply { textSize = 24f })
+        details.addView(connection.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
+        details.addView(control(R.id.refresh, "Refresh", refresh))
+        details.addView(control(R.id.change_endpoint, "Change endpoint", configure))
+        details.addView(control(R.id.user_location, "My location") { requestLocation() })
+        details.addView(locationStatus)
+        details.addView(toggle.apply { minHeight = dp(48); setOnClickListener { expanded = !expanded; sizeDrawer() } })
+        details.addView(rows)
         sizeDrawer()
         map.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitInitial() }
     }
@@ -221,7 +224,8 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
 
     private fun sizeDrawer() {
         toggle.text = if (expanded) "Collapse trackers" else "Expand trackers"
-        drawer.layoutParams?.height = if (expanded) dp(180).coerceAtMost(resources.displayMetrics.heightPixels / 3) else dp(64)
+        rows.visibility = if (expanded) View.VISIBLE else View.GONE
+        (drawer.layoutParams as LayoutParams).weight = if (expanded) 2f else 1f
         drawer.requestLayout()
     }
 
@@ -248,11 +252,27 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         map.layerManager.pause()
     }
     fun close() {
+        if (closed) return
         closed = true
         pause()
         geocoder.shutdownNow()
         main.removeCallbacksAndMessages(null)
-        map.destroyAll()
+        // Mapsforge destroy() signals finish but frees frame bitmaps before the drawing thread exits.
+        // Stop that thread first. Poll on the main queue so shutdown never blocks the UI thread.
+        map.layerManager.layers.remove(tiles)
+        tiles.onDestroy()
+        map.layerManager.finish()
+        destroyStoppedMap()
+    }
+    private fun destroyStoppedMap() {
+        if (map.layerManager.isAlive) {
+            // FrameBufferHA3 can consume an interrupt while waiting for the next displayed frame.
+            map.layerManager.finish()
+            main.postDelayed({ destroyStoppedMap() }, 16)
+        } else {
+            tiles.tileCache.destroy()
+            map.destroyAll()
+        }
     }
     private fun requestLocation() {
         if (activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) enableLocation()
@@ -285,7 +305,7 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         }.setNegativeButton("Close", null).show()
     }
     private fun control(viewId: Int, value: String, action: () -> Unit) = Button(activity).apply {
-        id = viewId; text = value; setOnClickListener { action() }
+        id = viewId; text = value; minHeight = dp(48); setOnClickListener { action() }
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 

@@ -22,7 +22,6 @@ class MainActivity : Activity() {
     @Volatile private var foreground = false
     @Volatile private var epoch = 0L
     private var busy = false
-    private var renderOnStart = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,8 +50,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBundle("home", home?.save() ?: homeSaved)
-        findViewById<EditText>(R.id.endpoint)?.let { endpointDraft = it.text.toString() }
-        findViewById<EditText>(R.id.email)?.let { emailDraft = it.text.toString() }
+        rememberDrafts()
         outState.putString("endpoint", endpointDraft)
         outState.putString("email", emailDraft)
         outState.putBoolean("editingEndpoint", editingEndpoint)
@@ -60,6 +58,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        rememberDrafts()
         foreground = false
         epoch++
         app.session.stopLive()
@@ -72,12 +71,8 @@ class MainActivity : Activity() {
         super.onStart()
         foreground = true
         home?.resume()
-        if (!busy && renderOnStart) {
-            renderOnStart = false
-            render(app.session.state)
-        } else if (!busy && app.session.state is SessionState.Home && !editingEndpoint) {
-            render((app.session.state as SessionState.Home).copy(connection = CloudConnection.STALE))
-        }
+        // A stopped owner's queued live callback can be dropped after it changed session state.
+        if (!busy) render(app.session.state)
     }
 
     override fun onDestroy() {
@@ -113,17 +108,17 @@ class MainActivity : Activity() {
         }
         // ponytail: one process-owned I/O queue; no Activity or network work runs on the UI thread.
         app.io.execute {
-            val next = action()
+            action()
             runOnUiThread {
                 busy = false
                 findViewById<View>(R.id.refresh)?.isEnabled = true
-                if (foreground && !isDestroyed && !isFinishing) render(next)
-                else if (!isDestroyed && !isFinishing) renderOnStart = true
+                if (foreground && !isDestroyed && !isFinishing) render(app.session.state)
             }
         }
     }
 
     private fun render(result: SessionState, manageLive: Boolean = true) {
+        if (editingEndpoint && findViewById<View>(R.id.endpoint) != null) return
         val state = if (editingEndpoint) SessionState.Setup() else result
         if (state is SessionState.Home) {
             emailDraft = null
@@ -190,6 +185,11 @@ class MainActivity : Activity() {
                 runOnUiThread { if (foreground && owner == epoch && !isDestroyed && !isFinishing) render(next, false) }
             }
         }
+    }
+
+    private fun rememberDrafts() {
+        findViewById<EditText>(R.id.endpoint)?.let { endpointDraft = it.text.toString() }
+        findViewById<EditText>(R.id.email)?.let { emailDraft = it.text.toString() }
     }
 
     private fun heading(resource: Int) {
