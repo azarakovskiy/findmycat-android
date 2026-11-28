@@ -19,24 +19,15 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import org.mapsforge.core.graphics.TileBitmap
 import org.mapsforge.core.model.BoundingBox
 import org.mapsforge.core.model.Dimension
 import org.mapsforge.core.model.LatLong
 import org.mapsforge.core.model.MapPosition
-import org.mapsforge.core.model.Tile
 import org.mapsforge.core.util.LatLongUtils
 import org.mapsforge.core.util.MercatorProjection
-import org.mapsforge.map.android.graphics.AndroidGraphicFactory
 import org.mapsforge.map.android.view.MapView
-import org.mapsforge.map.layer.cache.FileSystemTileCache
-import org.mapsforge.map.layer.cache.InMemoryTileCache
-import org.mapsforge.map.layer.cache.TwoLevelTileCache
-import org.mapsforge.map.layer.download.TileDownloadLayer
-import java.io.File
 import java.time.Instant
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /** Foreground Home surface. Map tile URLs and the platform geocoder are external boundaries. */
 class HomeView(private val activity: MainActivity, private val app: FindMyCatApp, saved: Bundle?,
@@ -51,13 +42,7 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         setBuiltInZoomControls(true)
         contentDescription = "Tracker map. Drag to move. Pinch or use zoom controls to zoom."
     }
-    private val tiles = object : TileDownloadLayer(TwoLevelTileCache(InMemoryTileCache(48),
-        FileSystemTileCache(2048, File(activity.cacheDir, "osm-tiles"), AndroidGraphicFactory.INSTANCE, true)),
-        map.model.mapViewPosition, app.createTileSource(), AndroidGraphicFactory.INSTANCE) {
-        // ponytail: the library does not retain all HTTP cache headers. Use OSM's >=7-day fallback.
-        override fun isTileStale(tile: Tile, bitmap: TileBitmap): Boolean =
-            System.currentTimeMillis() - bitmap.timestamp >= TimeUnit.DAYS.toMillis(7)
-    }
+    private val tiles = RasterTileLayer(map.model.mapViewPosition, app.createTileSource(), app.tileClient, app::now)
     private val connection = label("")
     private val locationStatus = label("")
     private val toggle = Button(activity).apply { id = R.id.drawer_toggle }
@@ -98,7 +83,7 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
     }
     private val tick = object : Runnable {
-        override fun run() { if (!closed && resumed) { renderRows(); main.postDelayed(this, 60_000) } }
+        override fun run() { if (!closed && resumed) { renderRows(); map.layerManager.redrawLayers(); main.postDelayed(this, 60_000) } }
     }
 
     init {

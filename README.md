@@ -38,11 +38,19 @@ this version does not present those actions as working controls.
 ## Map and software notices
 
 Tiles use HTTPS from `tile.openstreetmap.org`. Requests identify FindMyCat and
-its project URL. Only visible tiles are requested. A bounded private cache
-retains up to 2,048 disk tiles and 48 memory tiles. It uses OSM's seven-day
-freshness fallback because Mapsforge does not retain all HTTP cache headers.
-Android can remove cached files under storage pressure. There is no offline
-area download. OSM is a best-effort shared service, not an availability promise.
+its project URL. Only viewport tiles are requested, with at most two concurrent
+requests. A separate OkHttp HTTP cache retains up to 64 MiB of response bodies
+and metadata. Mapsforge holds up to 48 decoded display tiles. The HTTP cache
+honors server Cache-Control, Expires, Age and validators. If a successful tile
+response has no freshness metadata, the app supplies a seven-day max-age.
+It preserves no-cache and no-store directives. Expired responses use ETag or
+Last-Modified conditional requests when available. A 304 response keeps the
+cached pixels and updates HTTP metadata. The app checks the cache on foreground
+return and at most once per minute for each visible tile. A failed refresh
+keeps the current Home's retained pixels; a cold cache can leave the map blank.
+Background cancels tile requests. Android can remove cached files under storage
+pressure. There is no offline area download. OSM is a best-effort shared service,
+not an availability promise.
 The map clips polar coordinates to Mercator's display limit. Rows and geocoding
 keep the original valid geographic coordinates.
 
@@ -91,7 +99,8 @@ Only test code explicitly injects loopback HTTP and an AES key at the OS
 keystore boundary. Tests do not replace the cloud client or Activity methods.
 They check form encoding, restart, cookie/account/origin isolation, bootstrap,
 keyed combined updates, malformed updates, recovery, cancellation, native
-Home/map state, local raster tile requests/cache reuse, optional data, UI flow
+Home/map state, local raster tile requests, expiry, conditional requests,
+304 pixels, HTTP-cache reopen, cancellation, optional data, UI flow
 and password state. Home runtime tests and Gradle test tasks have time bounds.
 
 Local checks do not prove production-service access, physical-device Keystore

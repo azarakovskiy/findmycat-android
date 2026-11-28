@@ -2,6 +2,9 @@ package com.findmycat.app
 
 import android.app.Application
 import android.location.Geocoder
+import okhttp3.Cache
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory
 import org.mapsforge.map.layer.download.tilesource.OnlineTileSource
 import org.mapsforge.map.layer.download.tilesource.TileSource
@@ -11,6 +14,22 @@ import java.io.File
 open class FindMyCatApp : Application() {
     val io = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     val session: CloudSession by lazy { createSession() }
+    // Separate from cloud traffic: no cookie jar, authentication or shared response cache.
+    val tileClient: OkHttpClient by lazy {
+        OkHttpClient.Builder().cache(Cache(File(cacheDir, "raster-http"), 64L * 1024 * 1024))
+            .dispatcher(Dispatcher().apply { maxRequests = 2; maxRequestsPerHost = 2 })
+            .followRedirects(false).followSslRedirects(false)
+            .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                val control = response.cacheControl
+                if (response.code == 200 && control.maxAgeSeconds == -1 && response.header("Expires") == null &&
+                    !control.noCache && !control.noStore) {
+                    // OSM's minimum fallback only when the server supplies no freshness metadata.
+                    response.newBuilder().addHeader("Cache-Control", "max-age=604800").build()
+                } else response
+            }.build()
+    }
     open fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "cloud-session")))
     open fun now(): java.time.Instant = java.time.Instant.now()
     override fun onCreate() {
