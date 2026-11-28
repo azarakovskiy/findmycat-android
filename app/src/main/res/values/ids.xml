@@ -1,0 +1,10 @@
+<resources>
+    <item name="endpoint" type="id" />
+    <item name="save_endpoint" type="id" />
+    <item name="email" type="id" />
+    <item name="password" type="id" />
+    <item name="sign_in" type="id" />
+    <item name="change_endpoint" type="id" />
+    <item name="retry_session" type="id" />
+    <item name="refresh" type="id" />
+</resources>

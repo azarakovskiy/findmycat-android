@@ -1,0 +1,144 @@
+package com.findmycat.app
+
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import android.os.Looper
+import java.io.File
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+
+class SessionTestApp : FindMyCatApp() {
+    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) { key }, allowLoopback = true)
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = SessionTestApp::class)
+class MainActivityTest {
+    private fun await(activity: MainActivity, expected: String) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < end) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (texts(activity.window.decorView).any { it == expected }) return
+            Thread.sleep(10)
+        }
+        fail("Missing UI text: $expected; shown: ${texts(activity.window.decorView)}")
+    }
+    private fun texts(view: View): List<String> = when (view) {
+        is TextView -> listOf(view.text.toString())
+        is ViewGroup -> (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
+        else -> emptyList()
+    }
+    @Test
+    @Config(sdk = [26, 34], application = FindMyCatApp::class)
+    fun productionActivityRequiresSetupAndRejectsCleartext() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            await(activity, "Cloud setup")
+            assertFalse(activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_ALLOW_BACKUP != 0)
+            assertFalse(activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC != 0)
+            activity.findViewById<EditText>(R.id.endpoint).setText("http://127.0.0.1:12345")
+            activity.findViewById<View>(R.id.save_endpoint).performClick()
+            await(activity, "Enter an HTTPS origin without a path, credentials, query or fragment.")
+            assertNotNull(activity.findViewById<View>(R.id.save_endpoint))
+        } finally {
+            controller.pause().stop().destroy()
+            (activity.application as FindMyCatApp).io.shutdownNow()
+        }
+    }
+
+    @Test fun passwordNeverEntersSavedActivityState() {
+        val app = RuntimeEnvironment.getApplication() as SessionTestApp
+        File(app.noBackupFilesDir, "ui-session").delete()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            await(activity, "Cloud setup")
+            activity.findViewById<EditText>(R.id.endpoint).setText("https://example.org")
+            activity.findViewById<View>(R.id.save_endpoint).performClick()
+            await(activity, "Sign in")
+            activity.findViewById<EditText>(R.id.email).setText("draft@example.org")
+            activity.findViewById<EditText>(R.id.password).setText("do-not-save")
+            assertFalse(activity.findViewById<EditText>(R.id.password).isSaveEnabled)
+            val bundle = android.os.Bundle()
+            controller.saveInstanceState(bundle).pause().stop().destroy()
+            val restarted = Robolectric.buildActivity(MainActivity::class.java).create(bundle).start().restoreInstanceState(bundle).resume().visible()
+            try {
+                await(restarted.get(), "Sign in")
+                assertEquals("draft@example.org", restarted.get().findViewById<EditText>(R.id.email).text.toString())
+                assertEquals("", restarted.get().findViewById<EditText>(R.id.password).text.toString())
+            } finally { restarted.pause().stop().destroy() }
+        } finally {
+            if (!activity.isDestroyed) controller.pause().stop().destroy()
+            app.io.shutdownNow()
+        }
+    }
+
+    @Test fun setupLoginHomeAndRestartUseRealCloudSession() {
+        val server = MockWebServer()
+        server.start()
+        val app = RuntimeEnvironment.getApplication() as SessionTestApp
+        File(app.noBackupFilesDir, "ui-session").delete()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            await(activity, "Cloud setup")
+            val endpoint = activity.findViewById<EditText>(R.id.endpoint)
+            endpoint.setText("http://public.example.org")
+            activity.findViewById<View>(R.id.save_endpoint).performClick()
+            await(activity, "Enter an HTTPS origin without a path, credentials, query or fragment.")
+            activity.findViewById<EditText>(R.id.endpoint).setText(server.url("/").toString())
+            activity.findViewById<View>(R.id.save_endpoint).performClick()
+            await(activity, "Sign in")
+            activity.findViewById<EditText>(R.id.email).setText("cat@example.org")
+            activity.findViewById<EditText>(R.id.password).setText("bad-password")
+            server.enqueue(MockResponse().setResponseCode(401))
+            activity.findViewById<View>(R.id.sign_in).performClick()
+            await(activity, "Sign-in failed. Check your email and password.")
+            assertEquals("cat@example.org", activity.findViewById<EditText>(R.id.email).text.toString())
+            assertEquals("", activity.findViewById<EditText>(R.id.password).text.toString())
+            server.takeRequest()
+            server.enqueue(MockResponse().addHeader("Set-Cookie", "JSESSIONID=ui-test; Path=/; HttpOnly").setBody("""{"id":3}"""))
+            server.enqueue(MockResponse().setBody("""[{"id":7,"name":"Milo","uniqueId":"000042"}]"""))
+            server.enqueue(MockResponse().setBody("[]"))
+            activity.findViewById<EditText>(R.id.password).setText("correct-test-password")
+            activity.findViewById<View>(R.id.sign_in).performClick()
+            await(activity, "Home")
+            assertTrue(texts(activity.window.decorView).any { it.contains("Milo") && it.contains("000042") })
+            activity.findViewById<View>(R.id.change_endpoint).performClick()
+            await(activity, "Cloud setup")
+            activity.onBackPressed()
+            await(activity, "Home")
+            repeat(3) { server.takeRequest() }
+            controller.pause().stop().destroy()
+            server.enqueue(MockResponse().setBody("""{"id":3}"""))
+            server.enqueue(MockResponse().setBody("[]"))
+            server.enqueue(MockResponse().setBody("[]"))
+            val restarted = Robolectric.buildActivity(MainActivity::class.java).setup()
+            try {
+                await(restarted.get(), "Home")
+                val validation = server.takeRequest()
+                assertEquals("GET /api/session HTTP/1.1", validation.requestLine)
+                assertEquals("JSESSIONID=ui-test", validation.getHeader("Cookie"))
+                await(restarted.get(), "No trackers in this account.")
+            } finally { restarted.pause().stop().destroy() }
+        } finally {
+            if (!activity.isDestroyed) controller.pause().stop().destroy()
+            app.io.shutdownNow()
+            server.shutdown()
+        }
+    }
+}

@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">FindMyCat</string>
+    <string name="setup">Cloud setup</string>
+    <string name="setup_help">Enter the HTTPS origin for your FindMyCat cloud service, for example https://tracker.example.org. Ask your service administrator if you do not know it.</string>
+    <string name="endpoint">Cloud HTTPS endpoint</string>
+    <string name="save_endpoint">Save endpoint</string>
+    <string name="sign_in">Sign in</string>
+    <string name="email">Email</string>
+    <string name="password">Password</string>
+    <string name="change_endpoint">Change endpoint</string>
+    <string name="retry_session">Retry saved session</string>
+    <string name="home">Home</string>
+    <string name="refresh">Refresh</string>
+    <string name="loading">Connecting…</string>
+    <string name="empty_devices">No trackers in this account.</string>
+    <string name="position_count">Positions loaded: %1$d</string>
+    <string name="tracker_summary">%1$s — ID %2$s</string>
+</resources>
