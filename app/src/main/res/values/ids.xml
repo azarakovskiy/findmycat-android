@@ -7,4 +7,8 @@
     <item name="change_endpoint" type="id" />
     <item name="retry_session" type="id" />
     <item name="refresh" type="id" />
+    <item name="tracker_map" type="id" />
+    <item name="drawer_toggle" type="id" />
+    <item name="device_rows" type="id" />
+    <item name="user_location" type="id" />
 </resources>

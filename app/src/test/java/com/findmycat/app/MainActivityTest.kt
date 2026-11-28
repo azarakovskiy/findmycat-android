@@ -19,9 +19,11 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 
-class SessionTestApp : FindMyCatApp() {
+open class SessionTestApp : FindMyCatApp() {
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) { key }, allowLoopback = true)
+    override fun createTileProvider(): org.osmdroid.tileprovider.MapTileProviderBase =
+        org.osmdroid.tileprovider.MapTileProviderBasic(this).apply { setUseDataConnection(false) }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +91,10 @@ class MainActivityTest {
 
     @Test fun setupLoginHomeAndRestartUseRealCloudSession() {
         val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.QueueDispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                if (request.path == "/api/socket") MockResponse().setResponseCode(503) else super.dispatch(request)
+        }
         server.start()
         val app = RuntimeEnvironment.getApplication() as SessionTestApp
         File(app.noBackupFilesDir, "ui-session").delete()
@@ -122,8 +128,8 @@ class MainActivityTest {
             await(activity, "Cloud setup")
             activity.onBackPressed()
             await(activity, "Home")
-            repeat(3) { server.takeRequest() }
             controller.pause().stop().destroy()
+            while (server.takeRequest(200, TimeUnit.MILLISECONDS) != null) { /* Drain the old foreground's requests. */ }
             server.enqueue(MockResponse().setBody("""{"id":3}"""))
             server.enqueue(MockResponse().setBody("[]"))
             server.enqueue(MockResponse().setBody("[]"))

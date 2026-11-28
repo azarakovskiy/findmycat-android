@@ -248,6 +248,17 @@ class CloudSessionTest {
         assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
     }
 
+    @Test fun failedNewAccountSignInCannotPreserveThePreviousHome() {
+        val active = signedIn()
+        server.enqueue(MockResponse().setResponseCode(503))
+        val next = active.login("second@example.org", "test")
+        assertTrue(next is SessionState.Login)
+        assertEquals("second@example.org", (next as SessionState.Login).email)
+        server.takeRequest()
+        assertTrue(session().restore() is SessionState.Login)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+    }
+
     @Test fun cookieRevocationDuringValidationRequiresSignInWithoutBootstrap() {
         signedIn()
         server.enqueue(MockResponse().setBody("""{"id":3}""")
