@@ -22,8 +22,16 @@ import javax.crypto.KeyGenerator
 open class SessionTestApp : FindMyCatApp() {
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) { key }, allowLoopback = true)
-    override fun createTileProvider(): org.osmdroid.tileprovider.MapTileProviderBase =
-        org.osmdroid.tileprovider.MapTileProviderBasic(this).apply { setUseDataConnection(false) }
+    var tileOrigin = "http://127.0.0.1:9"
+    override fun createTileSource(): org.mapsforge.map.layer.download.tilesource.TileSource {
+        val production = super.createTileSource()
+        return object : org.mapsforge.map.layer.download.tilesource.TileSource by production {
+            override fun getTileUrl(tile: org.mapsforge.core.model.Tile) =
+                java.net.URL("$tileOrigin/${tile.zoomLevel}/${tile.tileX}/${tile.tileY}.png")
+            override fun getTimeoutConnect() = 200
+            override fun getTimeoutRead() = 200
+        }
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -87,6 +95,32 @@ class MainActivityTest {
             if (!activity.isDestroyed) controller.pause().stop().destroy()
             app.io.shutdownNow()
         }
+    }
+
+    @Test(timeout = 60000) fun returningAfterBackgroundSignInFailureDoesNotStayOnLoading() {
+        val server = MockWebServer()
+        server.start()
+        val app = RuntimeEnvironment.getApplication() as SessionTestApp
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            await(activity, "Cloud setup")
+            activity.findViewById<EditText>(R.id.endpoint).setText(server.url("/").toString())
+            activity.findViewById<View>(R.id.save_endpoint).performClick()
+            await(activity, "Sign in")
+            activity.findViewById<EditText>(R.id.email).setText("owner@example.org")
+            activity.findViewById<EditText>(R.id.password).setText("test")
+            server.enqueue(MockResponse().setResponseCode(401).setHeadersDelay(1, TimeUnit.SECONDS))
+            activity.findViewById<View>(R.id.sign_in).performClick()
+            assertEquals("/api/session", server.takeRequest(5, TimeUnit.SECONDS)!!.path)
+            controller.pause().stop()
+            app.io.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            controller.start().resume()
+            await(activity, "Sign-in failed. Check your email and password.")
+            assertEquals("owner@example.org", activity.findViewById<EditText>(R.id.email).text.toString())
+            assertEquals("", activity.findViewById<EditText>(R.id.password).text.toString())
+        } finally { controller.pause().stop().destroy(); app.io.shutdownNow(); server.shutdown() }
     }
 
     @Test fun setupLoginHomeAndRestartUseRealCloudSession() {

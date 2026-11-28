@@ -2,13 +2,11 @@ package com.findmycat.app
 
 import android.app.Application
 import android.location.Geocoder
-import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.MapTileProviderBasic
-import org.osmdroid.tileprovider.MapTileProviderBase
-import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.mapsforge.map.android.graphics.AndroidGraphicFactory
+import org.mapsforge.map.layer.download.tilesource.OnlineTileSource
+import org.mapsforge.map.layer.download.tilesource.TileSource
 import java.io.File
 
-import java.util.concurrent.TimeUnit
 
 open class FindMyCatApp : Application() {
     val io = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
@@ -17,17 +15,13 @@ open class FindMyCatApp : Application() {
     open fun now(): java.time.Instant = java.time.Instant.now()
     override fun onCreate() {
         super.onCreate()
-        Configuration.getInstance().apply {
-            userAgentValue = "FindMyCat/0.1 (com.findmycat.app; https://github.com/azarakovskiy/findmycat-android)"
-            osmdroidBasePath = File(cacheDir, "map")
-            osmdroidTileCache = File(cacheDir, "map/tiles")
-            expirationExtendedDuration = TimeUnit.DAYS.toMillis(7)
-            tileDownloadThreads = 2
-            tileDownloadMaxQueueSize = 16
-        }
+        AndroidGraphicFactory.createInstance(this)
     }
-    open fun createTileProvider(): MapTileProviderBase = MapTileProviderBasic(this,
-        XYTileSource("OpenStreetMap", 0, 19, 256, ".png", arrayOf("https://tile.openstreetmap.org/"), "© OpenStreetMap contributors"))
+    open fun createTileSource(): TileSource = OnlineTileSource(arrayOf("tile.openstreetmap.org"), 443)
+        .setProtocol("https").setName("OpenStreetMap").setZoomLevelMax(19).setParallelRequestsLimit(2).apply {
+            setUserAgent("FindMyCat/0.1 (com.findmycat.app; https://github.com/azarakovskiy/findmycat-android)")
+            setFollowRedirects(false)
+        }
 
     @Suppress("DEPRECATION")
     open fun geocode(latitude: Double, longitude: Double): String? {

@@ -13,6 +13,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ScheduledExecutorService
@@ -82,7 +83,7 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
         origin = null; email = ""; accountId = null; cookies.clear()
         try {
             val saved = store.read() ?: return update(SessionState.Setup())
-            val json = JSONObject(saved)
+            val json = objectJson(saved)
             require(json.getInt("version") == 1)
             origin = endpoint(json.getString("origin")) ?: throw JSONException("origin")
             email = json.getString("email")
@@ -111,7 +112,7 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
             persist()
             if (email.isBlank() || password.isEmpty()) return update(loginState("Enter your email and password."))
             val form = FormBody.Builder().add("email", email).add("password", password).build()
-            val user = JSONObject(request("/api/session", form))
+            val user = objectJson(request("/api/session", form))
             accountId = positiveId(user, "id")
             if (cookies.isEmpty()) throw SessionFailure("The service did not return a session cookie. Check its configuration.")
             persist()
@@ -129,7 +130,7 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
     }
 
     private fun authenticateAndLoad(token: Long? = null): SessionState = try {
-        val user = JSONObject(request("/api/session", token = token))
+        val user = objectJson(request("/api/session", token = token))
         if (positiveId(user, "id") != accountId) {
             throw SessionExpired("The saved account changed. Sign in again.")
         }
@@ -138,16 +139,21 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
         }
         persist()
         bootstrap(token)
-    } catch (error: Exception) { if (token != null && !active(token)) state else failed(error) }
+    } catch (error: Exception) {
+        if (token == null) failed(error)
+        else synchronized(liveLock) { if (token == generation) failed(error) else state }
+    }
 
     private fun bootstrap(token: Long? = null): SessionState {
-        val devicesJson = JSONArray(request("/api/devices", token = token))
+        val devicesJson = arrayJson(request("/api/devices", token = token))
         val devices = devices(devicesJson)
-        val positionsJson = JSONArray(request("/api/positions", token = token))
+        val positionsJson = arrayJson(request("/api/positions", token = token))
         val positions = positions(positionsJson)
         if (token != null && !active(token)) return state
         persist()
-        return update(SessionState.Home(accountId!!, devices.distinctBy { it.id }, positions.distinctBy { it.deviceId }))
+        val next = SessionState.Home(accountId!!, devices.distinctBy { it.id }, positions.distinctBy { it.deviceId })
+        return if (token == null) update(next)
+        else synchronized(liveLock) { if (token == generation) update(next) else state }
     }
 
     /** Start only on the serial I/O queue, after authenticated bootstrap. */
@@ -168,12 +174,15 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
     }
 
     private fun active(token: Long) = synchronized(liveLock) { token == generation }
+    private fun publish(token: Long, next: SessionState, observer: (SessionState) -> Unit) = synchronized(liveLock) {
+        if (token == generation) { update(next); observer(next) }
+    }
 
     private fun connect(io: ScheduledExecutorService, observer: (SessionState) -> Unit, token: Long, attempt: Int) {
         if (!active(token) || state !is SessionState.Home) return
-        update((state as SessionState.Home).copy(connection = CloudConnection.CONNECTING, message = "Connecting to live updates…"))
-        observer(state)
+        publish(token, (state as SessionState.Home).copy(connection = CloudConnection.CONNECTING, message = "Connecting to live updates…"), observer)
         val listener = object : WebSocketListener() {
+            private var failures = attempt
             private fun dispatch(action: () -> Unit) {
                 if (!io.isShutdown) try { io.execute { if (active(token)) action() } }
                 catch (_: java.util.concurrent.RejectedExecutionException) { /* Owner closed the I/O queue. */ }
@@ -183,16 +192,16 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
                 val next = authenticateAndLoad(token)
                 if (!active(token)) return@dispatch
                 if (next is SessionState.Home) {
-                    update(next.copy(connection = if (next.message == null) CloudConnection.LIVE else CloudConnection.STALE))
-                    observer(state)
-                    if (next.message != null) recover(io, observer, token, attempt)
-                } else { stopLive(); observer(next) }
+                    if (next.message == null) failures = 0
+                    publish(token, next.copy(connection = if (next.message == null) CloudConnection.LIVE else CloudConnection.STALE), observer)
+                    if (next.message != null) recover(io, observer, token, failures)
+                } else synchronized(liveLock) { if (token == generation) { stopLive(); observer(next) } }
             }
             override fun onMessage(webSocket: WebSocket, text: String) = dispatch {
                 val home = state as? SessionState.Home ?: return@dispatch
                 try {
                     if (text.length > 2_000_000) throw JSONException("oversize")
-                    val json = JSONObject(text)
+                    val json = objectJson(text)
                     // Parse both arrays before changing state. One bad entry rejects the whole message.
                     val incomingDevices = if (json.has("devices")) devices(json.getJSONArray("devices")) else emptyList()
                     val incomingPositions = if (json.has("positions")) positions(json.getJSONArray("positions")) else emptyList()
@@ -201,26 +210,26 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
                     incomingDevices.forEach { mergedDevices[it.id] = it }
                     incomingPositions.forEach { mergedPositions[it.deviceId] = it }
                     // A rejected update needs an authoritative reload; later messages cannot prove completeness.
-                    update(home.copy(devices = mergedDevices.values.toList(), positions = mergedPositions.values.toList()))
+                    publish(token, home.copy(devices = mergedDevices.values.toList(), positions = mergedPositions.values.toList()), observer)
                 } catch (_: JSONException) {
-                    update(home.copy(connection = CloudConnection.STALE, message = "Invalid live update. Refresh to reload known state."))
+                    publish(token, home.copy(connection = CloudConnection.STALE, message = "Invalid live update. Refresh to reload known state."), observer)
                 }
-                observer(state)
             }
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = dispatch {
                 val home = state as? SessionState.Home ?: return@dispatch
-                update(home.copy(connection = CloudConnection.STALE, message = "Invalid live update. Refresh to reload known state."))
-                observer(state)
+                publish(token, home.copy(connection = CloudConnection.STALE, message = "Invalid live update. Refresh to reload known state."), observer)
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, null)
-                dispatch { recover(io, observer, token, attempt) }
+                dispatch { recover(io, observer, token, failures) }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dispatch {
                 if (response?.code in listOf(401, 403)) {
-                    val next = failed(SessionExpired("Your session expired. Sign in again."))
-                    stopLive(); observer(next)
-                } else recover(io, observer, token, attempt)
+                    synchronized(liveLock) { if (token == generation) {
+                        val next = failed(SessionExpired("Your session expired. Sign in again."))
+                        stopLive(); observer(next)
+                    } }
+                } else recover(io, observer, token, failures)
             }
         }
         synchronized(liveLock) {
@@ -318,6 +327,14 @@ class CloudSession(private val store: SecureStore, private val allowLoopback: Bo
 
 private open class SessionFailure(message: String) : Exception(message)
 private class SessionExpired(message: String) : SessionFailure(message)
+private fun jsonValue(text: String): Any {
+    val parser = JSONTokener(text)
+    val value = parser.nextValue()
+    if (parser.nextClean() != '\u0000') throw JSONException("Trailing data")
+    return value
+}
+private fun objectJson(text: String) = jsonValue(text) as? JSONObject ?: throw JSONException("Expected object")
+private fun arrayJson(text: String) = jsonValue(text) as? JSONArray ?: throw JSONException("Expected array")
 private fun positiveId(json: JSONObject, field: String): Long {
     val value = json.get(field)
     if (value !is Number || value.toLong() <= 0 || value.toDouble() != value.toLong().toDouble()) throw JSONException(field)

@@ -11,4 +11,5 @@
     <item name="drawer_toggle" type="id" />
     <item name="device_rows" type="id" />
     <item name="user_location" type="id" />
+    <item name="map_notices" type="id" />
 </resources>

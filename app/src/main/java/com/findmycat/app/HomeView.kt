@@ -6,34 +6,57 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.method.LinkMovementMethod
-import android.text.util.Linkify
+
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import org.osmdroid.util.BoundingBox
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
-import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+import org.mapsforge.core.graphics.TileBitmap
+import org.mapsforge.core.model.BoundingBox
+import org.mapsforge.core.model.Dimension
+import org.mapsforge.core.model.LatLong
+import org.mapsforge.core.model.MapPosition
+import org.mapsforge.core.model.Tile
+import org.mapsforge.core.util.LatLongUtils
+import org.mapsforge.core.util.MercatorProjection
+import org.mapsforge.map.android.graphics.AndroidGraphicFactory
+import org.mapsforge.map.android.view.MapView
+import org.mapsforge.map.layer.cache.FileSystemTileCache
+import org.mapsforge.map.layer.cache.InMemoryTileCache
+import org.mapsforge.map.layer.cache.TwoLevelTileCache
+import org.mapsforge.map.layer.download.TileDownloadLayer
+import java.io.File
 import java.time.Instant
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-/** Foreground Home surface. Only the map tile provider and platform geocoder are replaceable boundaries. */
+/** Foreground Home surface. Map tile URLs and the platform geocoder are external boundaries. */
 class HomeView(private val activity: MainActivity, private val app: FindMyCatApp, saved: Bundle?,
                refresh: () -> Unit, configure: () -> Unit) : LinearLayout(activity) {
-    private val map = MapView(activity, app.createTileProvider()).apply {
+    private val map = MapView(activity).apply {
         id = R.id.tracker_map
-        setMultiTouchControls(true)
-        controller.setZoom(saved?.getDouble("zoom", 2.0) ?: 2.0)
-        controller.setCenter(GeoPoint(saved?.getDouble("latitude", 0.0) ?: 0.0, saved?.getDouble("longitude", 0.0) ?: 0.0))
+        model.displayModel.setFixedTileSize(256)
+        setZoomLevelMin(0); setZoomLevelMax(19)
+        model.mapViewPosition.setMapPosition(MapPosition(
+            LatLong(saved?.getDouble("latitude", 0.0) ?: 0.0, saved?.getDouble("longitude", 0.0) ?: 0.0),
+            (saved?.getDouble("zoom", 2.0) ?: 2.0).toInt().coerceIn(0, 19).toByte()), false)
+        setBuiltInZoomControls(true)
         contentDescription = "Tracker map. Drag to move. Pinch or use zoom controls to zoom."
+    }
+    private val tiles = object : TileDownloadLayer(TwoLevelTileCache(InMemoryTileCache(48),
+        FileSystemTileCache(2048, File(activity.cacheDir, "osm-tiles"), AndroidGraphicFactory.INSTANCE, true)),
+        map.model.mapViewPosition, app.createTileSource(), AndroidGraphicFactory.INSTANCE) {
+        // ponytail: the library does not retain all HTTP cache headers. Use OSM's >=7-day fallback.
+        override fun isTileStale(tile: Tile, bitmap: TileBitmap): Boolean =
+            System.currentTimeMillis() - bitmap.timestamp >= TimeUnit.DAYS.toMillis(7)
     }
     private val connection = label("")
     private val locationStatus = label("")
@@ -52,13 +75,34 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Double, Double>, String>?) = size > 128
     }
     private val pending = mutableSetOf<Pair<Double, Double>>()
-    private var userLocation: MyLocationNewOverlay? = null
+    private val locations = activity.getSystemService(LocationManager::class.java)
+    private var userLocation: TextView? = null
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            if (!resumed || closed) return
+            if (!location.latitude.isFinite() || !location.longitude.isFinite() || location.latitude !in -90.0..90.0 || location.longitude !in -180.0..180.0) return
+            val view = userLocation ?: label("●").apply {
+                textSize = 24f; setTextColor(0xff1565c0.toInt()); contentDescription = "Your approximate location"
+            }.also { userLocation = it; map.addView(it) }
+            view.layoutParams = MapView.LayoutParams(dp(32), dp(40),
+                LatLong(location.latitude.coerceIn(MercatorProjection.LATITUDE_MIN, MercatorProjection.LATITUDE_MAX), location.longitude),
+                MapView.LayoutParams.Alignment.CENTER)
+            map.requestLayout()
+        }
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) {
+            if (resumed && !closed) locationStatus.text = "User location unavailable. Cloud trackers remain available."
+        }
+        @Deprecated("Required on API 26")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    }
     private val tick = object : Runnable {
         override fun run() { if (!closed && resumed) { renderRows(); main.postDelayed(this, 60_000) } }
     }
 
     init {
         orientation = VERTICAL
+        map.layerManager.layers.add(tiles)
         setPadding(dp(8), dp(8), dp(8), dp(8))
         setOnApplyWindowInsetsListener { view, insets ->
             view.setPadding(dp(8) + insets.systemWindowInsetLeft, dp(8) + insets.systemWindowInsetTop,
@@ -74,10 +118,16 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         })
         addView(locationStatus)
         addView(map, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(label("© OpenStreetMap contributors — https://www.openstreetmap.org/copyright").apply {
-            textSize = 12f
-            Linkify.addLinks(this, Linkify.WEB_URLS)
-            movementMethod = LinkMovementMethod.getInstance()
+        addView(LinearLayout(activity).apply {
+            addView(label("© OpenStreetMap contributors").apply {
+                textSize = 12f
+                text = android.text.SpannableString(text).apply {
+                    setSpan(android.text.style.URLSpan("https://www.openstreetmap.org/copyright"), 0, length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                movementMethod = LinkMovementMethod.getInstance()
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(control(R.id.map_notices, "Notices") { showNotices() }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         })
         addView(toggle.apply { setOnClickListener { expanded = !expanded; sizeDrawer() } }, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
         addView(drawer, LayoutParams(LayoutParams.MATCH_PARENT, dp(160)))
@@ -94,18 +144,19 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
             CloudConnection.ERROR -> "Live updates unavailable"
         } + (state.message?.let { "\n$it" } ?: "")
         if (state.devices.none { it.id == selected }) selected = -1
-        map.overlays.removeAll { it is Marker }
+        for (i in map.childCount - 1 downTo 0) if (map.getChildAt(i).tag is Long) map.removeViewAt(i)
         val positions = state.positions.associateBy { it.deviceId }
         state.devices.forEach { device ->
             val point = positions[device.id]?.point() ?: return@forEach
-            val marker = Marker(map).apply {
-                position = point
-                title = "${safeEmoji(device.emoji)} ${device.name}"
-                icon = emojiIcon(safeEmoji(device.emoji))
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                setOnMarkerClickListener { _, _ -> selected = device.id; expanded = true; sizeDrawer(); renderRows(); true }
+            val marker = label(safeEmoji(device.emoji)).apply {
+                tag = device.id
+                textSize = 32f
+                gravity = android.view.Gravity.CENTER
+                contentDescription = "${safeEmoji(device.emoji)} ${device.name}"
+                isFocusable = true
+                setOnClickListener { selected = device.id; expanded = true; sizeDrawer(); renderRows() }
             }
-            map.overlays.add(marker)
+            map.addView(marker, MapView.LayoutParams(dp(48), dp(48), point, MapView.LayoutParams.Alignment.BOTTOM_CENTER))
         }
         fitInitial()
         renderRows()
@@ -113,14 +164,17 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     }
 
     private fun fitInitial() {
-        if (fitted || map.width == 0 || map.height == 0) return
+        if (fitted || map.width <= dp(80) || map.height <= dp(80)) return
         val state = home ?: return
         val ids = state.devices.map { it.id }.toSet()
         val points = state.positions.filter { it.deviceId in ids }.mapNotNull { it.point() }
         if (points.isEmpty()) return
         fitted = true
-        if (points.size == 1) { map.controller.setZoom(15.0); map.controller.setCenter(points.single()) }
-        else map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, dp(40), 17.0, null)
+        val bounds = BoundingBox(points)
+        val zoom = LatLongUtils.zoomForBounds(Dimension(map.width - dp(80), map.height - dp(80)), bounds, 256).toInt().coerceIn(0, 15).toByte()
+        val middleY = (MercatorProjection.latitudeToPixelY(bounds.minLatitude, 256L) + MercatorProjection.latitudeToPixelY(bounds.maxLatitude, 256L)) / 2
+        val center = LatLong(MercatorProjection.pixelYToLatitude(middleY, 256L), (bounds.minLongitude + bounds.maxLongitude) / 2)
+        map.model.mapViewPosition.setMapPosition(MapPosition(center, zoom), false)
     }
 
     private fun renderRows() {
@@ -149,16 +203,16 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         }
     }
 
-    private fun address(point: GeoPoint): String {
+    private fun address(point: LatLong): String {
         val key = point.latitude to point.longitude
         addresses[key]?.let { return it }
-        if (pending.add(key)) geocoder.execute {
+        if (resumed && !closed && pending.add(key)) geocoder.execute {
             val value = try { app.geocode(point.latitude, point.longitude) } catch (_: Exception) { null }
             main.post {
                 if (!closed) {
                     pending.remove(key)
                     addresses[key] = value ?: "Address unavailable (${String.format(java.util.Locale.ROOT, "%.4f, %.4f", key.first, key.second)})"
-                    renderRows()
+                    if (resumed) renderRows()
                 }
             }
         }
@@ -172,29 +226,33 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     }
 
     fun save(): Bundle = Bundle().apply {
-        putDouble("latitude", map.mapCenter.latitude); putDouble("longitude", map.mapCenter.longitude)
-        putDouble("zoom", map.zoomLevelDouble); putLong("selected", selected)
+        putDouble("latitude", map.model.mapViewPosition.center.latitude); putDouble("longitude", map.model.mapViewPosition.center.longitude)
+        putDouble("zoom", map.model.mapViewPosition.zoomLevel.toDouble()); putLong("selected", selected)
         putBoolean("drawer", expanded); putBoolean("fitted", fitted)
     }
 
     fun resume() {
         resumed = true
-        map.onResume()
+        map.layerManager.proceed()
+        tiles.onResume()
+        renderRows()
         if (activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) enableLocation()
         main.removeCallbacks(tick); main.postDelayed(tick, 60_000)
     }
     fun pause() {
         resumed = false
         main.removeCallbacks(tick)
-        userLocation?.disableMyLocation()
-        map.onPause()
+        locations.removeUpdates(locationListener)
+        userLocation?.let { map.removeView(it) }; userLocation = null
+        tiles.onPause()
+        map.layerManager.pause()
     }
     fun close() {
         closed = true
         pause()
         geocoder.shutdownNow()
         main.removeCallbacksAndMessages(null)
-        map.onDetach()
+        map.destroyAll()
     }
     private fun requestLocation() {
         if (activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) enableLocation()
@@ -207,25 +265,30 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     private fun enableLocation() {
         if (!resumed || closed) return
         try {
-            val overlay = userLocation ?: MyLocationNewOverlay(GpsMyLocationProvider(activity).apply {
-                locationSources.clear()
-                addLocationSource(android.location.LocationManager.NETWORK_PROVIDER)
-            }, map).also { userLocation = it; map.overlays.add(it) }
-            locationStatus.text = if (overlay.enableMyLocation()) "User location enabled when available." else "User location unavailable. Cloud trackers remain available."
+            locations.removeUpdates(locationListener)
+            if (locations.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locations.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10_000, 10f, locationListener, Looper.getMainLooper())
+                locationStatus.text = "User location enabled when available."
+            } else locationStatus.text = "User location unavailable. Cloud trackers remain available."
         } catch (_: SecurityException) { locationResult(false) }
     }
     private fun label(value: String) = TextView(activity).apply { text = value; textSize = 14f }
+    private fun showNotices() {
+        val titles = arrayOf("Software, map data and source/relink information", "GNU LGPL version 3", "GNU GPL version 3", "Apache License 2.0")
+        val paths = arrayOf("THIRD_PARTY_NOTICES.txt", "licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt", "licenses/Apache-2.0.txt")
+        android.app.AlertDialog.Builder(activity).setTitle("Map and software notices").setItems(titles) { _, which ->
+            val body = label(activity.assets.open(paths[which]).bufferedReader().use { it.readText() }).apply {
+                setPadding(dp(16), dp(8), dp(16), dp(8)); setTextIsSelectable(true)
+            }
+            android.app.AlertDialog.Builder(activity).setTitle(titles[which])
+                .setView(ScrollView(activity).apply { addView(body) }).setPositiveButton("Close", null).show()
+        }.setNegativeButton("Close", null).show()
+    }
     private fun control(viewId: Int, value: String, action: () -> Unit) = Button(activity).apply {
         id = viewId; text = value; setOnClickListener { action() }
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private fun emojiIcon(emoji: String): BitmapDrawable {
-        val size = dp(44)
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(32).toFloat(); textAlign = Paint.Align.CENTER }
-        Canvas(bitmap).drawText(emoji, size / 2f, size * .78f, paint)
-        return BitmapDrawable(resources, bitmap)
-    }
+
     private fun batteryIcon(value: Double?): BitmapDrawable? {
         val level = batteryLevel(value) ?: return null
         val bitmap = Bitmap.createBitmap(dp(32), dp(20), Bitmap.Config.ARGB_8888)
@@ -239,10 +302,11 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     }
 }
 
-private fun Position.point(): GeoPoint? {
+private fun Position.point(): LatLong? {
     val lat = latitude ?: return null
     val lon = longitude ?: return null
-    return if (valid && lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) GeoPoint(lat, lon) else null
+    return if (valid && lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0)
+        LatLong(lat, lon) else null
 }
 
 private fun safeEmoji(value: String?): String {
@@ -252,8 +316,10 @@ private fun safeEmoji(value: String?): String {
     if (iterator.first() != 0 || iterator.next() != value.length) return "🐈"
     val points = value.codePoints().toArray()
     if (points.any { it in '0'.code..'9'.code || it == '#'.code || it == '*'.code } && 0x20e3 !in points) return "🐈"
-    val hasEmoji = points.any { android.icu.lang.UCharacter.hasBinaryProperty(it, android.icu.lang.UProperty.EMOJI) }
-    val safe = points.all { android.icu.lang.UCharacter.hasBinaryProperty(it, android.icu.lang.UProperty.EMOJI) || it in setOf(0x200d, 0xfe0f, 0x20e3) }
+    // API 26's ICU supports the property, but its named Java constant was added in API 28.
+    val emojiProperty = android.icu.lang.UCharacter.getPropertyEnum("Emoji")
+    val hasEmoji = points.any { android.icu.lang.UCharacter.hasBinaryProperty(it, emojiProperty) }
+    val safe = points.all { android.icu.lang.UCharacter.hasBinaryProperty(it, emojiProperty) || it in setOf(0x200d, 0xfe0f, 0x20e3) }
     return if (hasEmoji && safe) value else "🐈"
 }
 

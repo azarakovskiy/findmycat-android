@@ -22,6 +22,7 @@ class MainActivity : Activity() {
     @Volatile private var foreground = false
     @Volatile private var epoch = 0L
     private var busy = false
+    private var renderOnStart = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,7 +72,10 @@ class MainActivity : Activity() {
         super.onStart()
         foreground = true
         home?.resume()
-        if (!busy && app.session.state is SessionState.Home && !editingEndpoint) {
+        if (!busy && renderOnStart) {
+            renderOnStart = false
+            render(app.session.state)
+        } else if (!busy && app.session.state is SessionState.Home && !editingEndpoint) {
             render((app.session.state as SessionState.Home).copy(connection = CloudConnection.STALE))
         }
     }
@@ -114,6 +118,7 @@ class MainActivity : Activity() {
                 busy = false
                 findViewById<View>(R.id.refresh)?.isEnabled = true
                 if (foreground && !isDestroyed && !isFinishing) render(next)
+                else if (!isDestroyed && !isFinishing) renderOnStart = true
             }
         }
     }

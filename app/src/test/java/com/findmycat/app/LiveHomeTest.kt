@@ -48,10 +48,11 @@ class LiveHomeTest {
             assertEquals("JSESSIONID=live", request.getHeader("Cookie"))
             await(states) { it is SessionState.Home && it.connection == CloudConnection.LIVE }
             repeat(3) { server.takeRequest() }
-            socket.send("""{"devices":[{"id":7,"name":"Updated","uniqueId":"000042"},{"id":8,"name":"Luna","uniqueId":"8"}],"positions":[{"id":9,"deviceId":7,"latitude":51.5,"longitude":-0.1,"valid":true}]}""")
+            socket.send("""{"devices":[{"id":7,"name":"Earlier in message","uniqueId":"000042"},{"id":7,"name":"Updated","uniqueId":"000042"},{"id":8,"name":"Luna","uniqueId":"8"}],"positions":[{"id":9,"deviceId":7,"latitude":1,"longitude":1,"valid":true},{"id":10,"deviceId":7,"latitude":51.5,"longitude":-0.1,"valid":true}]}""")
             val updated = await(states) { it is SessionState.Home && it.devices.size == 2 } as SessionState.Home
             assertEquals(listOf("Updated", "Luna"), updated.devices.map { it.name })
             assertEquals(51.5, updated.positions.single().latitude!!, 0.0)
+            assertEquals(10L, updated.positions.single().id)
             socket.send("""{"devices":[{"id":7,"name":"Must not apply","uniqueId":"000042"}],"positions":[{"deviceId":7}]}""")
             val invalid = await(states) { it is SessionState.Home && it.message != null } as SessionState.Home
             assertEquals("Updated", invalid.devices.first().name)
@@ -60,6 +61,8 @@ class LiveHomeTest {
             socket.send("""{"devices":[{"id":7,"name":"Recovered","uniqueId":"000042"}]}""")
             val recovered = await(states) { it is SessionState.Home && it.devices.first().name == "Recovered" } as SessionState.Home
             assertEquals(2, recovered.devices.size)
+            assertEquals(CloudConnection.STALE, recovered.connection)
+            assertEquals(invalid.message, recovered.message)
             session.stopLive()
         } finally { session.stopLive(); io.shutdownNow(); server.shutdown() }
     }

@@ -1,0 +1,85 @@
+FindMyCat Android — third-party software and map data
+
+Mapsforge 0.25.0
+Modules: mapsforge-map-android, mapsforge-map-reader, mapsforge-map,
+mapsforge-core. Used without library source changes.
+Copyright mapsforge.org and the Mapsforge contributors. Individual source
+files retain their author notices, including Ludwig M Brinckmann, Emux
+(devemux86), Andreas Schildbach and other contributors.
+License: GNU Lesser General Public License version 3 or, at your option,
+any later version. The LGPL supplements the GNU GPL version 3.
+Both complete license texts are included under assets/licenses/.
+No warranty is provided by the library authors.
+Project and corresponding source:
+https://github.com/mapsforge/mapsforge/tree/0.25.0
+https://github.com/mapsforge/mapsforge/archive/refs/tags/0.25.0.tar.gz
+Published source archives for each module:
+https://repo.maven.apache.org/maven2/org/mapsforge/
+Select the module, version 0.25.0 and its -sources.jar.
+
+Source and relinking
+The complete application source and Gradle wrapper are in:
+https://github.com/azarakovskiy/findmycat-android
+Use the exact source commit identified with the distributed APK. Do not
+assume the default branch contains that source until it is published.
+The application uses standard Maven dependencies. It does not use JNI,
+copy Mapsforge source into application files, or enable code shrinking.
+To change or replace Mapsforge, obtain the matching library source above.
+Build the replacement modules with their upstream Gradle instructions.
+In a copy of this application's source, replace the Mapsforge dependency
+with the rebuilt modules, preserving their module dependencies. Gradle's
+mavenLocal repository can resolve locally published replacements when it
+is placed before mavenCentral in settings.gradle.
+Use JDK 17 and Android SDK 35 with build tools 35.0.0. Run:
+    ./gradlew testDebugUnitTest testReleaseUnitTest lintDebug lintRelease build
+The build produces app/build/outputs/apk/debug/app-debug.apk and an unsigned
+release APK. Sign the rebuilt release APK with your own Android key.
+A different signing key normally requires uninstalling the original app.
+Uninstalling deletes its private saved session and configuration. Configure
+and sign in again. No installation lock or prohibition on library debugging
+or replacement is added by this application.
+Retain these notices and provide corresponding library and application
+source/relink materials with any distribution. Release publication and
+signing are separate delivery work. This notice is not a legal review.
+
+AndroidSVG 1.4 (Mapsforge transitive dependency)
+Copyright 2013 Paul LeBeau, Cave Rock Software Ltd.
+https://github.com/BigBadaboom/androidsvg
+License: Apache License 2.0. Complete text: assets/licenses/Apache-2.0.txt.
+
+OkHttp 4.12.0
+Copyright Square, Inc. and contributors.
+https://github.com/square/okhttp/tree/parent-4.12.0
+License: Apache License 2.0.
+
+Okio 3.6.0
+Copyright Square, Inc. and contributors.
+https://github.com/square/okio/tree/3.6.0
+License: Apache License 2.0.
+
+Kotlin standard library 1.9.25 and JDK7/JDK8 adapters 1.9.10
+Copyright JetBrains s.r.o. and Kotlin Programming Language contributors.
+https://github.com/JetBrains/kotlin
+License: Apache License 2.0.
+
+JetBrains annotations 13.0
+Copyright JetBrains s.r.o.
+https://github.com/JetBrains/java-annotations
+License: Apache License 2.0.
+
+Map data and tiles
+© OpenStreetMap contributors.
+https://www.openstreetmap.org/copyright
+OpenStreetMap data is available under the Open Database License (ODbL).
+https://opendatacommons.org/licenses/odbl/1-0/
+The raster tiles come from https://tile.openstreetmap.org/.
+https://operations.osmfoundation.org/policies/tiles/
+Only visible map tiles are requested. There is no area download or prefetch
+feature. Requests identify FindMyCat and its project URL. Tiles use a bounded
+private memory/disk cache. Because Mapsforge's file cache does not preserve
+all HTTP freshness headers, this app uses the provider's fallback of at least
+seven days before refreshing a retained tile. The operating system can remove
+cache files under storage pressure. Map availability is not guaranteed by OSM.
+Mercator maps cannot display the poles without projection clipping. Tracker
+rows keep the original valid geographic coordinates.
+Emoji and fonts come from Android. No separate emoji font is bundled.

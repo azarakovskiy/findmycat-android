@@ -4,10 +4,11 @@ Native Kotlin/Android Views client. Minimum Android 8.0 (API 26).
 
 ## Current scope
 
-Ticket 01 implements secure cloud setup, sign-in, saved-session validation,
-and authenticated Home with account tracker names and string IDs. Home loads
-both devices and positions. There is no sample data or authentication bypass.
-Map/live updates and account-device changes belong to the next tickets.
+Secure cloud setup, sign-in, saved-session validation, and live Home are
+implemented. Home has a native Mapsforge 0.25.0 raster map and an expandable
+tracker drawer. There is no sample data or authentication bypass. Device
+mutations, Bluetooth workflows and remote commands belong to later tickets;
+this version does not present those actions as working controls.
 
 ## Configure and use
 
@@ -22,6 +23,35 @@ Map/live updates and account-device changes belong to the next tickets.
    request has a visible error. Retry saved session retries validation.
 4. Change endpoint returns to setup. A different origin clears the old account
    and cookies. Native Back cancels setup without changing the saved endpoint.
+5. Home fits valid known positions once. Later live updates, refresh and Activity
+   recreation retain the camera. Select a row or emoji marker to select its
+   device ID. Expand or collapse the drawer without covering the whole map.
+   My location requests foreground approximate location. Denial leaves cloud
+   functions available. Reverse geocoding runs separately from row content.
+6. Live updates use the authenticated `/api/socket` connection. Every successful
+   connection reloads authoritative devices and positions before showing Live.
+   A broken connection retains known data as stale. Consecutive failures retry
+   at 1, 2, 4, 8 and 16 seconds, then stop with a Refresh action. Malformed
+   updates cannot partially change state or clear a stale warning. Background
+   stops the socket, retry, location listener and Home update timer.
+
+## Map and software notices
+
+Tiles use HTTPS from `tile.openstreetmap.org`. Requests identify FindMyCat and
+its project URL. Only visible tiles are requested. A bounded private cache
+retains up to 2,048 disk tiles and 48 memory tiles. It uses OSM's seven-day
+freshness fallback because Mapsforge does not retain all HTTP cache headers.
+Android can remove cached files under storage pressure. There is no offline
+area download. OSM is a best-effort shared service, not an availability promise.
+The map clips polar coordinates to Mercator's display limit. Rows and geocoding
+keep the original valid geographic coordinates.
+
+Home shows OpenStreetMap attribution and its copyright link. Notices opens
+packaged software/map notices and complete LGPL/GPL/Apache texts. Source URLs
+and rebuild/relink instructions are in `app/src/main/assets/THIRD_PARTY_NOTICES.txt`.
+Mapsforge and its transitive module notices are retained. This is not a legal
+review. Keep these materials with distributed builds. Publication must identify
+the exact application source commit. Android provides the emoji font.
 
 The service must return a positive numeric account `id`, a session cookie,
 device objects with numeric `id`, string `name` and string `uniqueId`, and
@@ -59,9 +89,13 @@ distribution signing remains a separate delivery step.
 Tests use real MockWebServer HTTP exchanges and Robolectric Android runtimes.
 Only test code explicitly injects loopback HTTP and an AES key at the OS
 keystore boundary. Tests do not replace the cloud client or Activity methods.
-They check form encoding, restart, cookie/account/origin isolation, bootstrap
-ordering, error paths, tamper rejection, UI flow and password state.
+They check form encoding, restart, cookie/account/origin isolation, bootstrap,
+keyed combined updates, malformed updates, recovery, cancellation, native
+Home/map state, local raster tile requests/cache reuse, optional data, UI flow
+and password state. Home runtime tests and Gradle test tasks have time bounds.
 
 Local checks do not prove production-service access, physical-device Keystore
 behavior, Android network-policy enforcement, emulator execution or tracker
 hardware behavior. No production host or credentials have been supplied.
+Robolectric map-state checks are not proof of physical map/emoji rendering,
+gestures, native location delivery or geocoder service availability.

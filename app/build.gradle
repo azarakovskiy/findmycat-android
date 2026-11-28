@@ -24,6 +24,7 @@ android {
         unitTests.all {
             maxHeapSize = '640m'
             maxParallelForks = 1
+            timeout.set(java.time.Duration.ofMinutes(4))
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
         }
     }
@@ -31,7 +32,7 @@ android {
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-    implementation 'org.osmdroid:osmdroid-android:6.1.20'
+    implementation 'org.mapsforge:mapsforge-map-android:0.25.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
     testImplementation 'org.robolectric:robolectric:4.13'

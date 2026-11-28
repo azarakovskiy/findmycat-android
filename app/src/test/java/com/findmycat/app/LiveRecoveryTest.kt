@@ -157,4 +157,22 @@ class LiveRecoveryTest {
         assertEquals("Milo", state.devices.single().name)
         assertTrue(state.message!!.contains("Invalid live update"))
     }
+
+    @Test fun successfulRecoveryResetsTheConsecutiveFailureBudget() = Cloud().use { cloud ->
+        cloud.start(); cloud.live()
+        repeat(7) {
+            cloud.sockets.poll(5, TimeUnit.SECONDS)!!.close(1001, "temporary loss")
+            cloud.live()
+        }
+        assertEquals(List(7) { 1L }, cloud.delays.toList())
+        assertEquals("Milo", (cloud.session.state as SessionState.Home).devices.single().name)
+    }
+
+    @Test fun trailingGarbageIsNotAcceptedAsAValidLiveMessage() = Cloud().use { cloud ->
+        cloud.start(); cloud.live()
+        cloud.sockets.poll(5, TimeUnit.SECONDS)!!.send("""{"devices":[]} trailing garbage""")
+        val stale = cloud.await { it is SessionState.Home && it.connection == CloudConnection.STALE } as SessionState.Home
+        assertEquals("Milo", stale.devices.single().name)
+        assertTrue(stale.message!!.contains("Invalid live update"))
+    }
 }
