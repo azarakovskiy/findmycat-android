@@ -98,11 +98,8 @@ class MainActivity : Activity() {
         epoch++
         app.session.stopLive()
         busy = true
-        home?.let { view ->
-            (app.session.state as? SessionState.Home)?.let { view.update(it.copy(connection = CloudConnection.STALE, message = "Refreshing cloud data…")) }
-            findViewById<View>(R.id.refresh)?.isEnabled = false
-        }
-        if (home == null) {
+        if (home != null) render(app.session.state)
+        else {
             content.removeAllViews()
             text(getString(R.string.loading))
         }
@@ -111,14 +108,17 @@ class MainActivity : Activity() {
             action()
             runOnUiThread {
                 busy = false
-                findViewById<View>(R.id.refresh)?.isEnabled = true
+                updateOperationControls()
                 if (foreground && !isDestroyed && !isFinishing) render(app.session.state)
             }
         }
     }
 
     private fun render(result: SessionState, manageLive: Boolean = true) {
-        if (editingEndpoint && findViewById<View>(R.id.endpoint) != null) return
+        if (editingEndpoint && findViewById<View>(R.id.endpoint) != null) {
+            updateOperationControls()
+            return
+        }
         val state = if (editingEndpoint) SessionState.Setup() else result
         if (state is SessionState.Home) {
             emailDraft = null
@@ -127,8 +127,9 @@ class MainActivity : Activity() {
                     editingEndpoint = true
                     render(SessionState.Setup())
                 }).also { home = it; setContentView(it); if (foreground) it.resume() }
-            view.update(state)
-            if (manageLive) beginLive()
+            view.update(if (busy) state.copy(connection = CloudConnection.STALE, message = "Refreshing cloud data…") else state)
+            updateOperationControls()
+            if (manageLive && !busy) beginLive()
             return
         }
         app.session.stopLive()
@@ -175,6 +176,14 @@ class MainActivity : Activity() {
                 }
             }
             is SessionState.Home -> error("Home is rendered above")
+        }
+        updateOperationControls()
+    }
+
+    private fun updateOperationControls() {
+        // Editing and Back stay available. Submissions wait for the current operation.
+        for (id in listOf(R.id.refresh, R.id.save_endpoint, R.id.sign_in, R.id.retry_session)) {
+            findViewById<View>(id)?.isEnabled = !busy
         }
     }
 
@@ -224,7 +233,7 @@ class MainActivity : Activity() {
             id = viewId
             setText(label)
             minHeight = (48 * resources.displayMetrics.density).toInt()
-            setOnClickListener { action() }
+            setOnClickListener { if (isEnabled) action() }
         })
     }
 }
