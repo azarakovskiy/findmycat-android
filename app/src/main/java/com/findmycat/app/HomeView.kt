@@ -120,6 +120,7 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         details.addView(control(R.id.user_location, "My location") { requestLocation() })
         details.addView(locationStatus)
         details.addView(control(R.id.add_tracker, "Add tracker") { onAction("add", null) })
+        details.addView(control(R.id.reset_associations, "Reset Bluetooth associations") { onAction("reset_associations", null) })
         details.addView(control(R.id.remote_settings, "Remote command settings") { onAction("remote_settings", null) })
         details.addView(actionStatus.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
         details.addView(toggle.apply { minHeight = dp(48); setOnClickListener { expanded = !expanded; sizeDrawer() } })

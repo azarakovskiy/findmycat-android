@@ -107,4 +107,26 @@ class AssociationRecoveryTest {
             assertTrue(associations().isAssociated("account", "NEW"))
         } finally { file.delete() }
     }
+
+    @Test fun explicitResetReleasesAnAbandonedPendingRadioAndPreservesOtherAccounts() {
+        val radio = ScriptedTrackerRadio()
+        val flow = NearbyWorkflow(radio, ControlledRadioClock(), associations(), "account", 7)
+        try {
+            associations().putPending("account", milo.uniqueId, "RADIO")
+            associations().putPending("other-account", "pending-elsewhere", "OTHER-PENDING")
+            associations().put("other-account", 7, "OTHER")
+            // The accepted creation was deleted or renamed by another client before recovery.
+            associations().reconcile("account", listOf(Device(7, "Milo", "changed", "🐈", null, null)))
+            assertTrue(associations().isAssociated("account", "RADIO"))
+            associations().clear("account")
+            assertFalse(associations().isAssociated("account", "RADIO"))
+            assertEquals("OTHER", associations().get("other-account", 7))
+            assertTrue(associations().isAssociated("other-account", "OTHER-PENDING"))
+            flow.resume()
+            radio.advertise("RADIO", TrackerServices.TRANSFER, -55)
+            assertEquals(listOf("RADIO"), flow.state.discoveries.map { it.radioId })
+            assertTrue(flow.select("RADIO"))
+            assertEquals("RADIO", associations().get("account", 7))
+        } finally { flow.close(); file.delete() }
+    }
 }

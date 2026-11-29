@@ -195,7 +195,7 @@ class MainActivity : Activity() {
     private fun updateOperationControls() {
         // Editing and Back stay available. Submissions wait for the current operation.
         for (id in listOf(R.id.refresh, R.id.save_endpoint, R.id.sign_in, R.id.retry_session,
-            R.id.add_tracker, R.id.edit_tracker, R.id.remove_tracker, R.id.find_tracker,
+            R.id.add_tracker, R.id.reset_associations, R.id.edit_tracker, R.id.remove_tracker, R.id.find_tracker,
             R.id.ping_tracker, R.id.lost_tracker, R.id.remote_settings)) {
             findViewById<View>(id)?.isEnabled = !busy
         }
@@ -208,6 +208,25 @@ class MainActivity : Activity() {
             "add" -> showNearby(null)
             "find" -> showNearby(device)
             "edit" -> showDeviceForm(device)
+            "reset_associations" -> {
+                activeDialog = AlertDialog.Builder(this).setTitle("Reset Bluetooth associations?")
+                    .setMessage("Clear this account's saved and pending radio associations. Cloud trackers stay unchanged. Use Find to associate them again.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
+                        busy = true; updateOperationControls()
+                        app.io.execute {
+                            val message = try {
+                                app.associations.clear(scope)
+                                "Bluetooth associations cleared. Use Find to associate a tracker again. Cloud trackers are unchanged."
+                            } catch (_: Exception) { "Could not clear Bluetooth associations. Retry or check secure storage." }
+                            app.accountNotice = scope to message
+                            runOnUiThread {
+                                busy = false
+                                if (foreground && !isDestroyed && !isFinishing) render(app.session.state)
+                                updateOperationControls()
+                            }
+                        }
+                    }.show()
+            }
             "remove" -> if (device != null) {
                 activeDialog = AlertDialog.Builder(this).setTitle("Remove tracker")
                     .setMessage("Remove ${device.name} from your account?")

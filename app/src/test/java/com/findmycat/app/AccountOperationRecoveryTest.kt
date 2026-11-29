@@ -90,6 +90,29 @@ class AccountOperationRecoveryTest {
     @Test(timeout = 60000) fun expiredCookieActionValidatesTheSessionAndOffersSignIn() = expiredAction(false)
     @Test(timeout = 60000) fun expiredCookieActionShowsSetupWhenSecureStorageFailsDuringRecovery() = expiredAction(true)
 
+    @Test(timeout = 60000) fun associationResetRequiresConfirmationAndDoesNotChangeCloudDevices() {
+        val cloud = CloudFixture()
+        cloud.login()
+        val scope = app.session.accountScope()!!
+        app.associations.putPending(scope, "deleted-before-reload", "RADIO")
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            await { activity.findViewById<View>(R.id.reset_associations)?.isEnabled == true }
+            activity.findViewById<View>(R.id.reset_associations).performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(app.associations.isAssociated(scope, "RADIO"))
+            activity.findViewById<View>(R.id.reset_associations).performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            await { texts(activity.window.decorView).any { it.contains("Bluetooth associations cleared") } }
+            assertFalse(app.associations.isAssociated(scope, "RADIO"))
+            assertEquals(listOf(7L), (app.session.state as SessionState.Home).devices.map { it.id })
+            assertFalse(cloud.requests.any { it.startsWith("DELETE ") || it.startsWith("PUT ") || it == "POST /api/devices" })
+        } finally { controller.pause().stop().destroy(); cloud.close(); app.session.stopLive(); app.io.shutdownNow() }
+    }
+
     private fun expiredAction(storageFailure: Boolean) {
         val cloud = CloudFixture().apply { shortCookie = true }
         cloud.login()
@@ -154,6 +177,7 @@ class AccountOperationRecoveryTest {
 
     private inner class CloudFixture {
         private val server = MockWebServer()
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
         val deleteGate = CountDownLatch(1)
         val deleteStarted = CountDownLatch(1)
         private val socketGate = CountDownLatch(1)
@@ -164,6 +188,7 @@ class AccountOperationRecoveryTest {
         init {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests.add("${request.method} ${request.path}")
                     if (request.method == "DELETE") {
                         deleteStarted.countDown()
                         check(deleteGate.await(10, TimeUnit.SECONDS))
@@ -203,6 +228,8 @@ class AccountOperationRecoveryTest {
     private fun remove(activity: MainActivity) {
         activity.findViewById<View>(R.id.remove_tracker).performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        // Native dialog buttons dispatch through a Handler before the application I/O operation starts.
+        shadowOf(Looper.getMainLooper()).idle()
     }
     private fun await(check: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)

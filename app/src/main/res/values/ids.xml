@@ -13,6 +13,7 @@
     <item name="user_location" type="id" />
     <item name="map_notices" type="id" />
     <item name="add_tracker" type="id" />
+    <item name="reset_associations" type="id" />
     <item name="edit_tracker" type="id" />
     <item name="remove_tracker" type="id" />
     <item name="find_tracker" type="id" />

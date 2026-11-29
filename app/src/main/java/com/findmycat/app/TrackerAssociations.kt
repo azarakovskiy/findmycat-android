@@ -65,6 +65,15 @@ class TrackerAssociations(private val store: SecureStore) {
         if (root.toString() != before) save(root)
     }
 
+    /** Explicit recovery for changed/deleted backend identities, including unresolved accepted creations. */
+    fun clear(scope: String) = synchronized(lock) {
+        validate(scope, 1)
+        val root = records()
+        val resolved = root.getJSONObject("scopes").remove(scope)
+        val pending = root.optJSONObject("pending")?.remove(scope)
+        if (resolved != null || pending != null) save(root)
+    }
+
     fun remove(scope: String, deviceId: Long) = synchronized(lock) {
         validate(scope, deviceId)
         val root = records()
