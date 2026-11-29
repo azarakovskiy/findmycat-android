@@ -44,6 +44,10 @@ port of the iOS app, not a web wrapper.
    readings. Existing iOS devices need this explicit association because their
    Apple peripheral hash is not an Android identifier. Associations are scoped
    to the cloud deployment and account. Re-associate if a radio address changes.
+   If a pending radio stays hidden after another client removes or renames its
+   backend tracker ID, use Reset Bluetooth associations on Home. Confirmation
+   clears this account's saved and pending radio associations only. Cloud
+   trackers and other accounts stay unchanged. Use Find to associate them again.
 10. Remote command settings accepts your Hologram organization and API key.
     Keep the HTTPS service origin unless your deployment requires another.
     Remote configuration is encrypted and scoped to the cloud account. Ping and
