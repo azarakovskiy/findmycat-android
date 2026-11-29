@@ -49,7 +49,9 @@ class MapRuntimeTest {
 
     @Test(timeout = 60000) fun localRasterFramesSurviveResizeBackgroundAndDisposal() {
         val tile = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
-        val png = java.io.ByteArrayOutputStream().apply { tile.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+        val png = try {
+            java.io.ByteArrayOutputStream().apply { tile.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+        } finally { tile.recycle() }
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = MockResponse().addHeader("Content-Type", "image/png")
@@ -73,18 +75,23 @@ class MapRuntimeTest {
                     val map = home.findViewById<MapView>(R.id.tracker_map)
                     val image = Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(image)
-                    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                    do {
-                        shadowOf(Looper.getMainLooper()).idle()
-                        map.draw(canvas)
-                        if (image.getPixel(image.width / 2, image.height / 2) == Color.GREEN) break
-                        Thread.sleep(10)
-                    } while (System.nanoTime() < end)
-                    assertEquals("Cycle $cycle must draw actual local tile pixels", Color.GREEN, image.getPixel(image.width / 2, image.height / 2))
+                    try {
+                        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        do {
+                            shadowOf(Looper.getMainLooper()).idle()
+                            map.draw(canvas)
+                            if (image.getPixel(image.width / 2, image.height / 2) == Color.GREEN) break
+                            Thread.sleep(10)
+                        } while (System.nanoTime() < end)
+                        assertEquals("Cycle $cycle must draw actual local tile pixels", Color.GREEN, image.getPixel(image.width / 2, image.height / 2))
+                    } finally { canvas.setBitmap(null); image.recycle() }
                     home.pause(); home.resume()
                     layout(home, 400, 300)
                     map.model.mapViewPosition.setZoomLevel(3, false)
-                    map.draw(Canvas(Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888)))
+                    val resized = Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888)
+                    val resizedCanvas = Canvas(resized)
+                    try { map.draw(resizedCanvas) }
+                    finally { resizedCanvas.setBitmap(null); resized.recycle() }
                 } finally { home.close() }
             }
             assertTrue(server.requestCount > 0)

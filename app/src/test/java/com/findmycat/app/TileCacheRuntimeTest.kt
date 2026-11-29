@@ -303,7 +303,9 @@ class TileCacheRuntimeTest {
 
     private fun png(color: Int): ByteArray {
         val tile = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
-        return java.io.ByteArrayOutputStream().apply { tile.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+        return try {
+            java.io.ByteArrayOutputStream().apply { tile.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+        } finally { tile.recycle() }
     }
 
     private fun redraw(home: HomeView): Int {
@@ -311,8 +313,11 @@ class TileCacheRuntimeTest {
         val map = home.findViewById<MapView>(R.id.tracker_map)
         map.layerManager.redrawLayers()
         val image = Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888)
-        map.draw(Canvas(image))
-        return image.getPixel(image.width / 2, image.height / 2)
+        val canvas = Canvas(image)
+        return try {
+            map.draw(canvas)
+            image.getPixel(image.width / 2, image.height / 2)
+        } finally { canvas.setBitmap(null); image.recycle() }
     }
 
     private fun awaitPixel(home: HomeView, color: Int) {

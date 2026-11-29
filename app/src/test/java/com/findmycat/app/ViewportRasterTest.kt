@@ -78,7 +78,12 @@ class ViewportRasterTest {
             home.measure(View.MeasureSpec.makeMeasureSpec(currentWidth, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(currentHeight, View.MeasureSpec.EXACTLY))
             home.layout(0, 0, currentWidth, currentHeight)
             map.layerManager.redrawLayers()
-            return Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888).also { map.draw(Canvas(it)) }
+            val image = Bitmap.createBitmap(map.width, map.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            try { map.draw(canvas) }
+            catch (failure: Throwable) { image.recycle(); throw failure }
+            finally { canvas.setBitmap(null) }
+            return image
         }
         fun settled(stage: String) {
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
