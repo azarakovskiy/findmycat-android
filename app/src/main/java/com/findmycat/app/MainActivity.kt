@@ -136,6 +136,9 @@ class MainActivity : Activity() {
                     render(SessionState.Setup())
                 }, ::homeAction).also { home = it; setContentView(it); if (foreground) it.resume() }
             view.update(if (busy) state.copy(connection = CloudConnection.STALE, message = "Refreshing cloud data…") else state)
+            val scope = app.session.accountScope()
+            view.actionMessage(app.accountNotice?.takeIf { it.first == scope }?.second.orEmpty())
+            if (!busy && scope != null) reconcileAssociations(scope, state.devices)
             updateOperationControls()
             if (manageLive && !busy) beginLive()
             return
@@ -200,7 +203,7 @@ class MainActivity : Activity() {
 
     private fun homeAction(action: String, device: Device?) {
         if (busy) { home?.actionMessage("Wait for the current operation to finish."); return }
-        val scope = app.session.accountScope() ?: return
+        val scope = requireAccountScope() ?: return
         when (action) {
             "add" -> showNearby(null)
             "find" -> showNearby(device)
@@ -209,10 +212,10 @@ class MainActivity : Activity() {
                 activeDialog = AlertDialog.Builder(this).setTitle("Remove tracker")
                     .setMessage("Remove ${device.name} from your account?")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
-                        mutateDevice({ app.session.removeDevice(device.id) }) { accepted ->
-                            if (accepted) try { app.associations.remove(scope, device.id) }
-                            catch (_: Exception) { home?.actionMessage("Removed from the cloud. Local association cleanup failed.") }
-                        }
+                        mutateDevice(scope, { app.session.removeDevice(device.id) }, {
+                            try { app.associations.remove(scope, device.id); null }
+                            catch (_: Exception) { "Local association cleanup failed. Refresh to retry cleanup." }
+                        }) {}
                     }.show()
             }
             "remote_settings" -> {
@@ -233,13 +236,15 @@ class MainActivity : Activity() {
             }
             "ping", "lost" -> if (device != null) {
                 busy = true; updateOperationControls()
-                home?.actionMessage("Sending $action request…")
+                app.accountNotice = scope to "Sending $action request…"
+                home?.actionMessage(app.accountNotice!!.second)
                 app.io.execute {
                     val message = try { app.createRemoteCommands(scope).send(device.uniqueId, action) }
                     catch (_: Exception) { "Remote command failed. Check configuration and connection." }
+                    app.accountNotice = scope to message
                     runOnUiThread {
                         busy = false; updateOperationControls()
-                        if (foreground && !isDestroyed) home?.actionMessage(message)
+                        if (foreground && !isDestroyed && !isFinishing) render(app.session.state)
                     }
                 }
             }
@@ -247,7 +252,7 @@ class MainActivity : Activity() {
     }
 
     private fun showNearby(device: Device?) {
-        val scope = app.session.accountScope() ?: return
+        val scope = requireAccountScope() ?: return
         activeDialog?.dismiss()
         val dialog = AlertDialog.Builder(this).setTitle(if (device == null) "Add tracker" else "Find ${device.name}")
             .setNegativeButton("Close", null).apply {
@@ -265,7 +270,7 @@ class MainActivity : Activity() {
     }
 
     private fun showDeviceForm(device: Device?, radioId: String? = null, fromScan: Boolean = false) {
-        val scope = app.session.accountScope() ?: return
+        val scope = requireAccountScope() ?: return
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 8) }
         fun input(id: Int, title: String, value: String): EditText {
             form.addView(TextView(this).apply { text = title; labelFor = id })
@@ -289,14 +294,17 @@ class MainActivity : Activity() {
             if (busy) { error.text = "Wait for the current operation to finish."; return@setOnClickListener }
             val title = name.text.toString(); val id = uniqueId.text.toString(); val icon = emoji.text.toString()
             save.isEnabled = false
-            mutateDevice({ app.session.saveDevice(device?.id, title, id, icon) }) { accepted ->
+            mutateDevice(scope, { app.session.saveDevice(device?.id, title, id, icon) }, {
+                if (radioId == null) null else try {
+                    app.associations.putPending(scope, id, radioId)
+                    val snapshot = (app.session.state as? SessionState.Home)?.devices
+                    if (snapshot != null && app.session.accountScope() == scope) app.associations.reconcile(scope, snapshot)
+                    if (snapshot?.singleOrNull { it.uniqueId == id } == null)
+                        "Bluetooth association is pending. A successful cloud reload will complete it." else null
+                } catch (_: Exception) { "Bluetooth association is incomplete. Associate again from Find." }
+            }) { accepted ->
                 save.isEnabled = true
                 if (accepted) {
-                    if (radioId != null) {
-                        val created = (app.session.state as? SessionState.Home)?.devices?.firstOrNull { it.uniqueId == id }
-                        if (created != null) try { app.associations.put(scope, created.id, radioId) }
-                        catch (_: Exception) { home?.actionMessage("Saved to the cloud. Associate Bluetooth again from Find.") }
-                    }
                     dialog.dismiss()
                 } else {
                     error.text = when (val state = app.session.state) {
@@ -309,18 +317,56 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun mutateDevice(action: () -> SessionState, completed: (Boolean) -> Unit) {
+    private fun mutateDevice(scope: String, action: () -> SessionState, acceptedOnIo: () -> String?,
+                             completed: (Boolean) -> Unit) {
         if (busy) return
         epoch++; app.session.stopLive(); busy = true; updateOperationControls()
+        app.accountNotice = null
         app.io.execute {
-            action()
+            val state = action()
             val accepted = app.session.mutationAccepted
+            // Durable work and the outcome belong to the account, not this Activity's lifetime.
+            val warning = if (accepted) acceptedOnIo() else null
+            val message = when (state) {
+                is SessionState.Home -> state.message
+                is SessionState.Login -> state.message
+                is SessionState.Setup -> state.message
+            }
+            app.accountNotice = scope to listOfNotNull(
+                if (accepted) "Cloud accepted the device change." else null,
+                message ?: if (!accepted) "The device change was not accepted. Retry." else null,
+                warning).joinToString("\n")
             runOnUiThread {
                 busy = false
                 if (!isDestroyed && !isFinishing) {
                     if (foreground) render(app.session.state)
                     completed(accepted)
                     updateOperationControls()
+                }
+            }
+        }
+    }
+
+    private fun requireAccountScope(): String? {
+        val scope = app.session.accountScope()
+        if (scope == null) runOperation { app.session.refresh() }
+        return scope
+    }
+
+    private fun reconcileAssociations(scope: String, devices: List<Device>) {
+        app.io.execute {
+            // Drop a captured snapshot if newer queued work changed the account or its device list.
+            if (app.session.accountScope() != scope ||
+                (app.session.state as? SessionState.Home)?.devices !== devices) return@execute
+            try { app.associations.reconcile(scope, devices) }
+            catch (_: Exception) {
+                val warning = "Local Bluetooth associations could not be updated. Refresh to retry."
+                val previous = app.accountNotice?.takeIf { it.first == scope }?.second
+                app.accountNotice = scope to if (previous == null) warning
+                    else if (warning in previous) previous else "$previous\n$warning"
+                runOnUiThread {
+                    if (foreground && !isDestroyed && !isFinishing && app.session.accountScope() == scope)
+                        home?.actionMessage(app.accountNotice?.takeIf { it.first == scope }?.second.orEmpty())
                 }
             }
         }

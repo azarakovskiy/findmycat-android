@@ -15,6 +15,8 @@ open class FindMyCatApp : Application() {
     val io = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     val session: CloudSession by lazy { createSession() }
     val associations: TrackerAssociations by lazy { createAssociations() }
+    // Operation outcomes outlive Activities and stay separate from live connection messages.
+    @Volatile var accountNotice: Pair<String, String>? = null
     // Separate from cloud traffic: no cookie jar, authentication or shared response cache.
     val tileClient: OkHttpClient by lazy {
         OkHttpClient.Builder().cache(Cache(File(cacheDir, "raster-http"), 64L * 1024 * 1024))
