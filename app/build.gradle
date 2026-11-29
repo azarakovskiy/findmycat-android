@@ -24,6 +24,10 @@ android {
         unitTests.all {
             maxHeapSize = '640m'
             maxParallelForks = 1
+            // Robolectric native graphics keeps SDK/native allocations outside the Java heap.
+            // Release each class's JVM before the next class on memory-limited hosts.
+            forkEvery = 1
+            testLogging { events 'started', 'failed', 'skipped' }
             // Whole-suite bound. Individual runtime tests keep their shorter JUnit timeouts.
             timeout.set(java.time.Duration.ofMinutes(12))
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
