@@ -2,13 +2,13 @@
 
 Native Kotlin/Android Views client. Minimum Android 8.0 (API 26).
 
-## Current scope
+## Features
 
-Secure cloud setup, sign-in, saved-session validation, and live Home are
-implemented. Home has a native Mapsforge 0.25.0 raster map and an expandable
-tracker drawer. There is no sample data or authentication bypass. Device
-mutations, Bluetooth workflows and remote commands belong to later tickets;
-this version does not present those actions as working controls.
+Secure cloud setup, sign-in, saved-session validation, live map and tracker
+drawer, device creation/editing/removal, nearby Bluetooth discovery and signal
+strength, explicit tracker association, and configured Ping/Lost requests.
+There is no sample data or authentication bypass. This is a native Kotlin/Views
+port of the iOS app, not a web wrapper.
 
 ## Configure and use
 
@@ -34,13 +34,29 @@ this version does not present those actions as working controls.
    at 1, 2, 4, 8 and 16 seconds, then stop with a Refresh action. Malformed
    updates cannot partially change state or clear a stale warning. Background
    stops the socket, retry, location listener and Home update timer.
+7. Add tracker opens nearby discovery. You can also enter the backend tracker ID
+   manually when radio access is unavailable. A Bluetooth radio address is not
+   the backend ID. Enter the ID from your tracker/backend configuration.
+8. Select a tracker to Edit, Remove, Find, Ping, or request Lost mode. Removal
+   asks for confirmation. Failed saves keep the form available. A cloud-accepted
+   change is distinguished from a subsequent reload failure.
+9. Find associates a nearby radio with an account device and shows real dBm
+   readings. Existing iOS devices need this explicit association because their
+   Apple peripheral hash is not an Android identifier. Associations are scoped
+   to the cloud deployment and account. Re-associate if a radio address changes.
+10. Remote command settings accepts your Hologram organization and API key.
+    Keep the HTTPS service origin unless your deployment requires another.
+    Remote configuration is encrypted and scoped to the cloud account. Ping and
+    Lost use the existing Hologram UDP request contract. A successful request
+    is not proof of delivery to the tracker.
 
 ## Map and software notices
 
 Tiles use HTTPS from `tile.openstreetmap.org`. Requests identify FindMyCat and
 its project URL. Only viewport tiles are requested, with at most two concurrent
 requests. A separate OkHttp HTTP cache retains up to 64 MiB of response bodies
-and metadata. Mapsforge holds up to 48 decoded display tiles. The HTTP cache
+and metadata. Decoded capacity follows the current renderer frame, including
+overdraw; it is not a fixed small cache that can evict its own working set. The HTTP cache
 honors server Cache-Control, Expires, Age and validators. If a successful tile
 response has no freshness metadata, the app supplies a seven-day max-age.
 It preserves no-cache and no-store directives. Expired responses use ETag or
@@ -102,6 +118,21 @@ keyed combined updates, malformed updates, recovery, cancellation, native
 Home/map state, local raster tile requests, expiry, conditional requests,
 304 pixels, HTTP-cache reopen, cancellation, optional data, UI flow
 and password state. Home runtime tests and Gradle test tasks have time bounds.
+
+Bluetooth workflow tests use a scripted radio and controlled time. Native BLE
+callbacks and real tracker firmware still require physical-device checks.
+Remote command tests use a real local HTTP service, not a production API key.
+
+## Deliberate platform limits
+
+- Precise UWB distance/direction is unavailable. The iOS accessory handshake
+  uses Apple Nearby Interaction; no Android/FiRa session contract was supplied.
+  Find states this limit and does not turn RSSI into invented distance.
+- Sound is unavailable. The iOS button does not have an implemented outgoing
+  command. No undocumented buzzer payload is sent.
+- No background tracking service, account registration, or offline area map
+  download is included. Denied Bluetooth/location permissions leave cloud
+  account functions usable.
 
 Local checks do not prove production-service access, physical-device Keystore
 behavior, Android network-policy enforcement, emulator execution or tracker

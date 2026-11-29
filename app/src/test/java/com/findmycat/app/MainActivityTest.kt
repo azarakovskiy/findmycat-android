@@ -25,6 +25,7 @@ open class SessionTestApp : FindMyCatApp() {
     override fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "ui-session")) {
         check(storageAvailable) { "Test keystore unavailable" }; key
     }, allowLoopback = true)
+    override fun createAssociations() = TrackerAssociations(SecureStore(File(noBackupFilesDir, "ui-associations")) { key })
     var tileOrigin = "http://127.0.0.1:9"
     override fun createTileSource(): org.mapsforge.map.layer.download.tilesource.TileSource {
         val production = super.createTileSource()

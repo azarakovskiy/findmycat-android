@@ -60,7 +60,8 @@ class CloudDeviceCrudTest {
         assertEquals(method, it.method)
         assertEquals(path, it.path)
         assertEquals("JSESSIONID=local-session", it.getHeader("Cookie"))
-        assertEquals("application/json", it.getHeader("Accept"))
+        if (path == "/api/socket") assertEquals("websocket", it.getHeader("Upgrade"))
+        else assertEquals("application/json", it.getHeader("Accept"))
     }
 
     private fun assertReload() {

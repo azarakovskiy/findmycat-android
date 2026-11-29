@@ -74,12 +74,13 @@ OpenStreetMap data is available under the Open Database License (ODbL).
 https://opendatacommons.org/licenses/odbl/1-0/
 The raster tiles come from https://tile.openstreetmap.org/.
 https://operations.osmfoundation.org/policies/tiles/
-Only visible map tiles are requested. There is no area download or prefetch
-feature. Requests identify FindMyCat and its project URL. Tiles use a bounded
-private memory/disk cache. Because Mapsforge's file cache does not preserve
-all HTTP freshness headers, this app uses the provider's fallback of at least
-seven days before refreshing a retained tile. The operating system can remove
-cache files under storage pressure. Map availability is not guaranteed by OSM.
+Only the current renderer frame is requested, including its display overdraw.
+There is no area download or prefetch feature. Requests identify FindMyCat and
+its project URL. Decoded memory is bounded to that frame. A separate private
+OkHttp HTTP cache preserves server freshness headers and conditional validators.
+The seven-day fallback applies only when the server supplies no freshness rule.
+The operating system can remove cached bodies under storage pressure.
+Map availability is not guaranteed by OSM.
 Mercator maps cannot display the poles without projection clipping. Tracker
 rows keep the original valid geographic coordinates.
 Emoji and fonts come from Android. No separate emoji font is bundled.

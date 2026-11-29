@@ -1,6 +1,7 @@
 package com.findmycat.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -22,6 +23,8 @@ class MainActivity : Activity() {
     @Volatile private var foreground = false
     @Volatile private var epoch = 0L
     private var busy = false
+    private var activeDialog: AlertDialog? = null
+    private var nearby: NearbyPanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +66,7 @@ class MainActivity : Activity() {
         epoch++
         app.session.stopLive()
         home?.pause()
+        nearby?.pause()
         findViewById<EditText>(R.id.password)?.text?.clear()
         super.onStop()
     }
@@ -71,11 +75,14 @@ class MainActivity : Activity() {
         super.onStart()
         foreground = true
         home?.resume()
+        nearby?.resume()
         // A stopped owner's queued live callback can be dropped after it changed session state.
         if (!busy) render(app.session.state)
     }
 
     override fun onDestroy() {
+        nearby?.close(); nearby = null
+        activeDialog?.dismiss(); activeDialog = null
         home?.close(); home = null
         super.onDestroy()
     }
@@ -83,6 +90,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 20) home?.locationResult(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        else nearby?.permissionResult()
     }
 
     @Deprecated("Native Back is retained for API 26 compatibility")
@@ -126,7 +134,7 @@ class MainActivity : Activity() {
                 { runOperation { app.session.refresh() } }, {
                     editingEndpoint = true
                     render(SessionState.Setup())
-                }).also { home = it; setContentView(it); if (foreground) it.resume() }
+                }, ::homeAction).also { home = it; setContentView(it); if (foreground) it.resume() }
             view.update(if (busy) state.copy(connection = CloudConnection.STALE, message = "Refreshing cloud data…") else state)
             updateOperationControls()
             if (manageLive && !busy) beginLive()
@@ -134,6 +142,7 @@ class MainActivity : Activity() {
         }
         app.session.stopLive()
         home?.let { homeSaved = it.save(); it.close(); home = null
+            activeDialog?.dismiss(); activeDialog = null
             (content.parent as? android.view.ViewGroup)?.removeView(content)
             setContentView(ScrollView(this).apply { isFillViewport = true; addView(content) })
         }
@@ -182,8 +191,138 @@ class MainActivity : Activity() {
 
     private fun updateOperationControls() {
         // Editing and Back stay available. Submissions wait for the current operation.
-        for (id in listOf(R.id.refresh, R.id.save_endpoint, R.id.sign_in, R.id.retry_session)) {
+        for (id in listOf(R.id.refresh, R.id.save_endpoint, R.id.sign_in, R.id.retry_session,
+            R.id.add_tracker, R.id.edit_tracker, R.id.remove_tracker, R.id.find_tracker,
+            R.id.ping_tracker, R.id.lost_tracker, R.id.remote_settings)) {
             findViewById<View>(id)?.isEnabled = !busy
+        }
+    }
+
+    private fun homeAction(action: String, device: Device?) {
+        if (busy) { home?.actionMessage("Wait for the current operation to finish."); return }
+        val scope = app.session.accountScope() ?: return
+        when (action) {
+            "add" -> showNearby(null)
+            "find" -> showNearby(device)
+            "edit" -> showDeviceForm(device)
+            "remove" -> if (device != null) {
+                activeDialog = AlertDialog.Builder(this).setTitle("Remove tracker")
+                    .setMessage("Remove ${device.name} from your account?")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                        mutateDevice({ app.session.removeDevice(device.id) }) { accepted ->
+                            if (accepted) try { app.associations.remove(scope, device.id) }
+                            catch (_: Exception) { home?.actionMessage("Removed from the cloud. Local association cleanup failed.") }
+                        }
+                    }.show()
+            }
+            "remote_settings" -> {
+                busy = true; updateOperationControls()
+                app.io.execute {
+                    val commands = app.createRemoteCommands(scope)
+                    runOnUiThread {
+                        busy = false; updateOperationControls()
+                        if (foreground && !isDestroyed && app.session.accountScope() == scope) {
+                            val dialog = AlertDialog.Builder(this).setTitle("Remote command settings").setNegativeButton("Close", null).create()
+                            val panel = RemoteSettingsPanel(this, commands) { dialog.dismiss() }
+                            dialog.setView(panel)
+                            dialog.setOnDismissListener { panel.close() }
+                            activeDialog = dialog; dialog.show()
+                        }
+                    }
+                }
+            }
+            "ping", "lost" -> if (device != null) {
+                busy = true; updateOperationControls()
+                home?.actionMessage("Sending $action request…")
+                app.io.execute {
+                    val message = try { app.createRemoteCommands(scope).send(device.uniqueId, action) }
+                    catch (_: Exception) { "Remote command failed. Check configuration and connection." }
+                    runOnUiThread {
+                        busy = false; updateOperationControls()
+                        if (foreground && !isDestroyed) home?.actionMessage(message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showNearby(device: Device?) {
+        val scope = app.session.accountScope() ?: return
+        activeDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this).setTitle(if (device == null) "Add tracker" else "Find ${device.name}")
+            .setNegativeButton("Close", null).apply {
+                if (device == null) setNeutralButton("Enter tracker ID") { _, _ -> showDeviceForm(null, fromScan = true) }
+            }.create()
+        val panel = NearbyPanel(this, app, scope, device, { radioId ->
+            dialog.dismiss()
+            showDeviceForm(null, radioId, true)
+        }, { dialog.dismiss() }, associations = app.associations)
+        nearby = panel
+        dialog.setView(panel)
+        dialog.setOnDismissListener { panel.close(); if (nearby === panel) nearby = null }
+        activeDialog = dialog; dialog.show()
+        if (foreground) panel.resume()
+    }
+
+    private fun showDeviceForm(device: Device?, radioId: String? = null, fromScan: Boolean = false) {
+        val scope = app.session.accountScope() ?: return
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 8) }
+        fun input(id: Int, title: String, value: String): EditText {
+            form.addView(TextView(this).apply { text = title; labelFor = id })
+            return EditText(this).apply {
+                this.id = id; hint = title; isSingleLine = true; isSaveEnabled = false; setText(value)
+                form.addView(this)
+            }
+        }
+        val name = input(R.id.tracker_name, "Tracker name", device?.name.orEmpty())
+        val uniqueId = input(R.id.tracker_unique_id, "Backend unique ID (from your tracker configuration)", device?.uniqueId.orEmpty())
+        val emoji = input(R.id.tracker_emoji, "Emoji", device?.emoji ?: "🐈")
+        val error = TextView(this).apply { id = R.id.tracker_form_error; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        form.addView(error)
+        val dialog = AlertDialog.Builder(this).setTitle(if (device == null) "Add tracker details" else "Edit tracker")
+            .setView(ScrollView(this).apply { addView(form) }).setPositiveButton("Save", null)
+            .setNegativeButton("Cancel") { _, _ -> if (fromScan) showNearby(null) }.create()
+        dialog.setOnCancelListener { if (fromScan && !isDestroyed && !isFinishing) showNearby(null) }
+        activeDialog = dialog; dialog.show()
+        val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply { id = R.id.save_tracker }
+        save.setOnClickListener {
+            if (busy) { error.text = "Wait for the current operation to finish."; return@setOnClickListener }
+            val title = name.text.toString(); val id = uniqueId.text.toString(); val icon = emoji.text.toString()
+            save.isEnabled = false
+            mutateDevice({ app.session.saveDevice(device?.id, title, id, icon) }) { accepted ->
+                save.isEnabled = true
+                if (accepted) {
+                    if (radioId != null) {
+                        val created = (app.session.state as? SessionState.Home)?.devices?.firstOrNull { it.uniqueId == id }
+                        if (created != null) try { app.associations.put(scope, created.id, radioId) }
+                        catch (_: Exception) { home?.actionMessage("Saved to the cloud. Associate Bluetooth again from Find.") }
+                    }
+                    dialog.dismiss()
+                } else {
+                    error.text = when (val state = app.session.state) {
+                        is SessionState.Home -> state.message ?: "The tracker was not saved. Retry."
+                        is SessionState.Login -> state.message ?: "Sign in again."
+                        is SessionState.Setup -> state.message ?: "Check cloud setup."
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mutateDevice(action: () -> SessionState, completed: (Boolean) -> Unit) {
+        if (busy) return
+        epoch++; app.session.stopLive(); busy = true; updateOperationControls()
+        app.io.execute {
+            action()
+            val accepted = app.session.mutationAccepted
+            runOnUiThread {
+                busy = false
+                if (!isDestroyed && !isFinishing) {
+                    if (foreground) render(app.session.state)
+                    completed(accepted)
+                    updateOperationControls()
+                }
+            }
         }
     }
 

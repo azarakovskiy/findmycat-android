@@ -24,7 +24,8 @@ android {
         unitTests.all {
             maxHeapSize = '640m'
             maxParallelForks = 1
-            timeout.set(java.time.Duration.ofMinutes(4))
+            // Whole-suite bound. Individual runtime tests keep their shorter JUnit timeouts.
+            timeout.set(java.time.Duration.ofMinutes(12))
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
         }
     }

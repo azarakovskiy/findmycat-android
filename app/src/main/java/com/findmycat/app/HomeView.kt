@@ -31,7 +31,8 @@ import java.util.concurrent.Executors
 
 /** Foreground Home surface. Map tile URLs and the platform geocoder are external boundaries. */
 class HomeView(private val activity: MainActivity, private val app: FindMyCatApp, saved: Bundle?,
-               refresh: () -> Unit, configure: () -> Unit) : LinearLayout(activity) {
+               refresh: () -> Unit, configure: () -> Unit,
+               private val onAction: (String, Device?) -> Unit = { _, _ -> }) : LinearLayout(activity) {
     private val map = MapView(activity).apply {
         id = R.id.tracker_map
         model.displayModel.setFixedTileSize(256)
@@ -45,6 +46,7 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
     private val tiles = RasterTileLayer(map.model.mapViewPosition, app.createTileSource(), app.tileClient, app::now)
     private val connection = label("")
     private val locationStatus = label("")
+    private val actionStatus = label("")
     private val toggle = Button(activity).apply { id = R.id.drawer_toggle }
     private val rows = LinearLayout(activity).apply { id = R.id.device_rows; orientation = VERTICAL }
     private val details = LinearLayout(activity).apply { orientation = VERTICAL }
@@ -117,6 +119,9 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
         details.addView(control(R.id.change_endpoint, "Change endpoint", configure))
         details.addView(control(R.id.user_location, "My location") { requestLocation() })
         details.addView(locationStatus)
+        details.addView(control(R.id.add_tracker, "Add tracker") { onAction("add", null) })
+        details.addView(control(R.id.remote_settings, "Remote command settings") { onAction("remote_settings", null) })
+        details.addView(actionStatus.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
         details.addView(toggle.apply { minHeight = dp(48); setOnClickListener { expanded = !expanded; sizeDrawer() } })
         details.addView(rows)
         sizeDrawer()
@@ -188,8 +193,23 @@ class HomeView(private val activity: MainActivity, private val app: FindMyCatApp
                 setOnClickListener { selected = if (selected == device.id) -1 else device.id; renderRows() }
             }
             rows.addView(row)
+            if (selected == device.id) {
+                rows.addView(LinearLayout(activity).apply {
+                    orientation = HORIZONTAL
+                    addView(control(R.id.find_tracker, "Find") { onAction("find", device) }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    addView(control(R.id.edit_tracker, "Edit") { onAction("edit", device) }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    addView(control(R.id.remove_tracker, "Remove") { onAction("remove", device) }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                })
+                rows.addView(LinearLayout(activity).apply {
+                    orientation = HORIZONTAL
+                    addView(control(R.id.ping_tracker, "Ping") { onAction("ping", device) }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    addView(control(R.id.lost_tracker, "Lost") { onAction("lost", device) }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                })
+            }
         }
     }
+
+    fun actionMessage(value: String) { actionStatus.text = value }
 
     private fun address(point: LatLong): String {
         val key = point.latitude to point.longitude

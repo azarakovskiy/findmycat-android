@@ -14,6 +14,7 @@ import java.io.File
 open class FindMyCatApp : Application() {
     val io = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     val session: CloudSession by lazy { createSession() }
+    val associations: TrackerAssociations by lazy { createAssociations() }
     // Separate from cloud traffic: no cookie jar, authentication or shared response cache.
     val tileClient: OkHttpClient by lazy {
         OkHttpClient.Builder().cache(Cache(File(cacheDir, "raster-http"), 64L * 1024 * 1024))
@@ -31,9 +32,17 @@ open class FindMyCatApp : Application() {
             }.build()
     }
     open fun createSession() = CloudSession(SecureStore(File(noBackupFilesDir, "cloud-session")))
+    open fun createAssociations() = TrackerAssociations(SecureStore(File(noBackupFilesDir, "tracker-associations")))
+    open fun createRemoteCommands(scope: String): RemoteCommands {
+        val name = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return RemoteCommands(SecureStore(File(noBackupFilesDir, "remote-$name")))
+    }
     open fun now(): java.time.Instant = java.time.Instant.now()
     override fun onCreate() {
         super.onCreate()
+        // The app supports pan and zoom, not rotating the map. Avoid a square overdraw bitmap on wide screens.
+        org.mapsforge.core.util.Parameters.SQUARE_FRAME_BUFFER = false
         AndroidGraphicFactory.createInstance(this)
     }
     open fun createTileSource(): TileSource = OnlineTileSource(arrayOf("tile.openstreetmap.org"), 443)

@@ -12,4 +12,16 @@
     <item name="device_rows" type="id" />
     <item name="user_location" type="id" />
     <item name="map_notices" type="id" />
+    <item name="add_tracker" type="id" />
+    <item name="edit_tracker" type="id" />
+    <item name="remove_tracker" type="id" />
+    <item name="find_tracker" type="id" />
+    <item name="ping_tracker" type="id" />
+    <item name="lost_tracker" type="id" />
+    <item name="remote_settings" type="id" />
+    <item name="tracker_name" type="id" />
+    <item name="tracker_unique_id" type="id" />
+    <item name="tracker_emoji" type="id" />
+    <item name="save_tracker" type="id" />
+    <item name="tracker_form_error" type="id" />
 </resources>
